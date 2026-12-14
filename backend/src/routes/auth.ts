@@ -1,0 +1,231 @@
+import { Router, Request, Response } from "express";
+import {
+  AuthProvider,
+  UserRecord,
+  userRepository,
+} from "../repositories/userRepository";
+import {
+  generateResetCode,
+  hashPassword,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from "../utils/authCrypto";
+
+const router = Router();
+
+function toSafeUser(user: UserRecord) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    avatarColor: user.avatarColor,
+    provider: user.provider,
+    createdAt: user.createdAt,
+  };
+}
+
+// POST /api/auth/register
+router.post("/register", async (req: Request, res: Response) => {
+  const { email, password, name, avatarColor } = req.body ?? {};
+
+  if (!email || typeof email !== "string" || !email.includes("@")) {
+    res.status(400).json({ error: "Please enter a valid email address." });
+    return;
+  }
+  if (!password || typeof password !== "string" || password.length < 6) {
+    res
+      .status(400)
+      .json({ error: "Password must be at least 6 characters long." });
+    return;
+  }
+
+  const existing = await userRepository.findByEmail(email);
+  if (existing) {
+    res.status(409).json({ error: "An account with this email already exists." });
+    return;
+  }
+
+  const displayName =
+    typeof name === "string" && name.trim().length > 0
+      ? name.trim()
+      : email.split("@")[0];
+
+  const user = await userRepository.createUser({
+    email: email.trim().toLowerCase(),
+    name: displayName,
+    avatarColor: typeof avatarColor === "string" ? avatarColor : "#38bdf8",
+    provider: "local",
+    passwordHash: hashPassword(password),
+  });
+
+  const token = signSessionToken({
+    sub: user.id,
+    email: user.email,
+    name: user.name,
+    avatarColor: user.avatarColor,
+    provider: user.provider,
+  });
+
+  res.status(201).json({ token, user: toSafeUser(user) });
+});
+
+// POST /api/auth/login
+router.post("/login", async (req: Request, res: Response) => {
+  const { email, password } = req.body ?? {};
+
+  if (!email || !password) {
+    res.status(400).json({ error: "Email and password are required." });
+    return;
+  }
+
+  const user = await userRepository.findByEmail(String(email));
+  if (!user || !user.passwordHash || !verifyPassword(String(password), user.passwordHash)) {
+    res.status(401).json({ error: "Invalid email or password." });
+    return;
+  }
+
+  const token = signSessionToken({
+    sub: user.id,
+    email: user.email,
+    name: user.name,
+    avatarColor: user.avatarColor,
+    provider: user.provider,
+  });
+
+  res.json({ token, user: toSafeUser(user) });
+});
+
+// POST /api/auth/oauth (Google, Discord, Facebook — Dev OAuth ready for real provider tokens)
+router.post("/oauth", async (req: Request, res: Response) => {
+  const { provider, email, name, avatarColor } = req.body ?? {};
+  const allowed: AuthProvider[] = ["google", "discord", "facebook"];
+
+  if (!allowed.includes(provider)) {
+    res.status(400).json({ error: "Unsupported OAuth provider." });
+    return;
+  }
+
+  const resolvedEmail =
+    typeof email === "string" && email.includes("@")
+      ? email.trim().toLowerCase()
+      : `traveler.${provider}@ambagup.dev`;
+
+  let user = await userRepository.findByEmail(resolvedEmail);
+  if (!user) {
+    user = await userRepository.createUser({
+      email: resolvedEmail,
+      name:
+        typeof name === "string" && name.trim().length > 0
+          ? name.trim()
+          : `${provider[0].toUpperCase()}${provider.slice(1)} Traveler`,
+      avatarColor: typeof avatarColor === "string" ? avatarColor : "#38bdf8",
+      provider,
+      passwordHash: null,
+    });
+  }
+
+  const token = signSessionToken({
+    sub: user.id,
+    email: user.email,
+    name: user.name,
+    avatarColor: user.avatarColor,
+    provider: user.provider,
+  });
+
+  res.json({ token, user: toSafeUser(user) });
+});
+
+// POST /api/auth/forgot-password
+router.post("/forgot-password", async (req: Request, res: Response) => {
+  const { email } = req.body ?? {};
+
+  if (!email || typeof email !== "string" || !email.includes("@")) {
+    res.status(400).json({ error: "Please enter a valid email address." });
+    return;
+  }
+
+  const normalized = email.trim().toLowerCase();
+  const user = await userRepository.findByEmail(normalized);
+  const code = generateResetCode();
+
+  // Always store code if user exists; in production never expose devCode in response
+  if (user) {
+    await userRepository.saveResetCode(normalized, code);
+  }
+
+  res.json({
+    message:
+      "If an account exists for that email, a 6-digit reset code has been issued.",
+    // Dev convenience so the team can test Forgot Password before connecting SMTP
+    devResetCode:
+      process.env.NODE_ENV !== "production" && user ? code : undefined,
+  });
+});
+
+// POST /api/auth/reset-password
+router.post("/reset-password", async (req: Request, res: Response) => {
+  const { email, code, newPassword } = req.body ?? {};
+
+  if (!email || !code || !newPassword) {
+    res
+      .status(400)
+      .json({ error: "Email, 6-digit reset code, and new password are required." });
+    return;
+  }
+  if (typeof newPassword !== "string" || newPassword.length < 6) {
+    res
+      .status(400)
+      .json({ error: "New password must be at least 6 characters long." });
+    return;
+  }
+
+  const normalized = String(email).trim().toLowerCase();
+  const valid = await userRepository.verifyResetCode(normalized, String(code));
+  if (!valid) {
+    res.status(400).json({ error: "Invalid or expired reset code." });
+    return;
+  }
+
+  const updated = await userRepository.updatePassword(
+    normalized,
+    hashPassword(newPassword)
+  );
+  if (!updated) {
+    res.status(404).json({ error: "Account not found." });
+    return;
+  }
+
+  await userRepository.consumeResetCode(normalized);
+  res.json({ message: "Password updated! You can now sign in." });
+});
+
+// GET /api/auth/me
+router.get("/me", async (req: Request, res: Response) => {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Missing authorization token." });
+    return;
+  }
+
+  const payload = verifySessionToken(header.slice(7));
+  if (!payload) {
+    res.status(401).json({ error: "Invalid or expired session token." });
+    return;
+  }
+
+  const user = await userRepository.findByEmail(payload.email);
+  res.json({
+    user: user
+      ? toSafeUser(user)
+      : {
+          id: payload.sub,
+          email: payload.email,
+          name: payload.name,
+          avatarColor: payload.avatarColor,
+          provider: payload.provider,
+        },
+  });
+});
+
+export default router;

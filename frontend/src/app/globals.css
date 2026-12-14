@@ -1,0 +1,124 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #05070e;
+  }
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Signature white retro chromatic pixel logo */
+.ambag-logo {
+  color: #ffffff;
+  text-shadow:
+    -2px 0 0 rgba(56, 189, 248, 0.9),
+    2px 0 0 rgba(244, 63, 94, 0.9),
+    0 3px 0 rgba(5, 7, 14, 0.95);
+}
+
+/* Crisp boxy pixel containers (no rounded corners) */
+.pixel-box {
+  border-radius: 0;
+  background: rgba(9, 14, 28, 0.9);
+  border: 2px solid #475569;
+  box-shadow:
+    inset -2px -2px 0 rgba(0, 0, 0, 0.55),
+    inset 2px 2px 0 rgba(255, 255, 255, 0.08),
+    4px 4px 0 #02040a;
+  backdrop-filter: blur(6px);
+}
+
+.pixel-dock {
+  border-radius: 0;
+  background: rgba(8, 13, 26, 0.92);
+  border: 2px solid #64748b;
+  box-shadow:
+    inset -2px -2px 0 rgba(0, 0, 0, 0.6),
+    inset 2px 2px 0 rgba(255, 255, 255, 0.1),
+    5px 5px 0 #02040a;
+  backdrop-filter: blur(8px);
+}
+
+/* Tactile beveled retro pixel buttons */
+.pixel-btn-amber {
+  border-radius: 0;
+  background: #f59e0b;
+  color: #090d16;
+  border: 2px solid #fef3c7;
+  box-shadow:
+    inset -3px -3px 0 #b45309,
+    inset 3px 3px 0 #fde68a,
+    4px 4px 0 #02040a;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.pixel-btn-amber:hover {
+  background: #fbbf24;
+  transform: translate(-1px, -1px);
+  box-shadow:
+    inset -3px -3px 0 #b45309,
+    inset 3px 3px 0 #fef08a,
+    5px 5px 0 #02040a;
+}
+
+.pixel-btn-amber:active {
+  transform: translate(2px, 2px);
+  box-shadow:
+    inset -2px -2px 0 #b45309,
+    inset 2px 2px 0 #fde68a,
+    2px 2px 0 #02040a;
+}
+
+.pixel-btn-dark {
+  border-radius: 0;
+  background: #111b33;
+  color: #e2e8f0;
+  border: 2px solid #64748b;
+  box-shadow:
+    inset -2px -2px 0 #060b17,
+    inset 2px 2px 0 rgba(255, 255, 255, 0.12),
+    4px 4px 0 #02040a;
+  transition: transform 0.08s ease, border-color 0.12s ease, box-shadow 0.08s ease;
+}
+
+.pixel-btn-dark:hover {
+  border-color: #38bdf8;
+  color: #ffffff;
+  transform: translate(-1px, -1px);
+  box-shadow:
+    inset -2px -2px 0 #060b17,
+    inset 2px 2px 0 rgba(255, 255, 255, 0.18),
+    5px 5px 0 #02040a;
+}
+
+.pixel-btn-dark:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 #02040a;
+}
+
+.hp-bar-fill {
+  background: repeating-linear-gradient(
+    90deg,
+    #4ade80 0px,
+    #4ade80 8px,
+    #0a0f1e 8px,
+    #0a0f1e 10px
+  );
+}
+
+.hp-bar-fill-gold {
+  background: repeating-linear-gradient(
+    90deg,
+    #fbbf24 0px,
+    #fbbf24 8px,
+    #0a0f1e 8px,
+    #0a0f1e 10px
+  );
+}

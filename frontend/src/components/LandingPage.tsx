@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUpRight, Minus, Plus, X } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
 import AuthModal, { AuthUser } from "./AuthModal";
+import GroupInvite from "./GroupInvite";
 import ReceiptTransition from "./ReceiptTransition";
 import "./landing.css";
 
@@ -298,6 +299,7 @@ function FundPreview({ close, size }: { close: () => void; size: number }) {
         event.preventDefault();
         try {
           localStorage.setItem("ambagup_draft", JSON.stringify({ name, goal, count }));
+          window.dispatchEvent(new Event("ambagup:draft"));
           setSaved(true);
         } catch { setError(true); }
       }} onChange={() => setSaved(false)}>
@@ -356,6 +358,7 @@ export default function LandingPage() {
         <a className="down" href="#split">See the split <ArrowDown /></a>
       </section>
       <Breakdown start={start} />
+      <GroupInvite />
       <footer><Brand /><a href="#home">Back to top ↑</a></footer>
       {modal === "fund" && <FundPreview size={size} close={() => setModal(null)} />}
       {modal === "auth" && <AuthModal isOpen onClose={() => setModal(null)} onAuthenticated={(account, token) => {

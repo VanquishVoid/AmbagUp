@@ -4,6 +4,7 @@ import express from "express";
 import http from "http";
 import { Server } from "socket.io";
 import authRouter from "./routes/auth";
+import { isSupabaseConfigured } from "./lib/supabase";
 
 dotenv.config();
 
@@ -65,6 +66,7 @@ app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
     service: "ambagup-backend",
+    supabaseConfigured: isSupabaseConfigured,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     timestamp: new Date().toISOString(),
   });
@@ -138,4 +140,9 @@ io.on("connection", (socket) => {
 
 server.listen(PORT, () => {
   console.log(`AmbagUp backend listening on http://localhost:${PORT}`);
+  console.log(
+    isSupabaseConfigured
+      ? "Supabase connected (PostgreSQL persistence active)"
+      : "Supabase secret key not set in backend/.env — using in-memory fallback"
+  );
 });

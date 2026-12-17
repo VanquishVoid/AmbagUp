@@ -51,15 +51,6 @@ export default function AuthModal({
 
   if (!isOpen) return null;
 
-  const previewInitial = (
-    name.trim() ||
-    email.trim() ||
-    "T"
-  )[0].toUpperCase();
-
-  const previewName =
-    name.trim() || (email.includes("@") ? email.split("@")[0] : "New Traveler");
-
   const resetMessages = () => {
     setError(null);
     setInfo(null);
@@ -201,7 +192,7 @@ export default function AuthModal({
       if (!res.ok) {
         throw new Error(data.error || "Could not reset password.");
       }
-      setInfo(data.message || "Password updated! Sign in with your new key.");
+      setInfo(data.message || "Password updated! Sign in with your new password.");
       setPassword("");
       setNewPassword("");
       setResetCode("");
@@ -214,77 +205,14 @@ export default function AuthModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-      {/* CONCEPT 2: BARKADA BOARDING PASS (2-Column Boxy Pixel Pop-Up) */}
-      <div className="pixel-box grid w-full max-w-2xl grid-cols-1 border-slate-500 md:grid-cols-12">
-        {/* LEFT COLUMN: BARKADA PASSPORT & PIXEL AVATAR PICKER */}
-        <div className="flex flex-col justify-between border-b-2 border-dashed border-slate-600 bg-[#0d1830] p-5 md:col-span-5 md:border-b-0 md:border-r-2">
-          <div>
-            <div className="flex items-center gap-1.5 font-pixel text-[10px] font-bold tracking-widest text-amber-300">
-              <PixelIcon name="map" className="h-3.5 w-3.5" />
-              BARKADA PASSPORT
-            </div>
-            <div className="ambag-logo mt-1 font-pixel-arcade text-sm">
-              AMBAGUP
-            </div>
-            <p className="mt-2.5 font-pixel-body text-xs text-slate-300">
-              Pick your pixel badge to join trips, chat with your barkada, and
-              fill the animated Money Pot.
-            </p>
-          </div>
-
-          {/* Interactive Pixel Avatar Preview */}
-          <div className="my-5 border-2 border-slate-700 bg-slate-950/90 p-3.5">
-            <div className="flex items-center gap-3">
-              <div
-                className="flex h-11 w-11 shrink-0 items-center justify-center border-2 border-white font-pixel text-base font-bold text-slate-950 shadow-[3px_3px_0_#000]"
-                style={{ backgroundColor: avatarColor }}
-              >
-                {previewInitial}
-              </div>
-              <div className="min-w-0">
-                <div className="truncate font-pixel text-xs font-bold text-white">
-                  {previewName}
-                </div>
-                <div className="mt-0.5 font-pixel text-[10px] text-emerald-400">
-                  {view === "forgot" || view === "reset"
-                    ? "■ RECOVERY MODE"
-                    : "■ READY TO BOARD"}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-3 border-t border-slate-800 pt-2.5">
-              <div className="mb-1.5 font-pixel text-[9px] text-slate-400">
-                PICK BADGE COLOR
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {AVATAR_COLORS.map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    onClick={() => setAvatarColor(color)}
-                    className={`h-5 w-5 border-2 transition-transform ${
-                      avatarColor === color
-                        ? "scale-110 border-white"
-                        : "border-slate-800 hover:border-slate-400"
-                    }`}
-                    style={{ backgroundColor: color }}
-                    aria-label={`Select badge color ${color}`}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between border-t border-slate-800 pt-2.5 font-pixel text-[9px] tracking-wider text-slate-400">
-            <span>GATE 08 • ALL WORLDS</span>
-            <span className="text-sky-400">SECURED</span>
-          </div>
-        </div>
-
-        {/* RIGHT COLUMN: SOCIAL + EMAIL + FORGOT PASSWORD */}
-        <div className="flex flex-col justify-between p-5 md:col-span-7">
+    <dialog
+      aria-label="AmbagUp account"
+      ref={node => { if (node && !node.open) node.showModal(); }}
+      onCancel={onClose}
+      className="draft account"
+    >
+      <div>
+        <div>
           <div>
             {/* Header Row */}
             <div className="flex items-center justify-between border-b-2 border-slate-800 pb-3">
@@ -357,7 +285,7 @@ export default function AuthModal({
             {/* LOGIN & REGISTER VIEWS */}
             {(view === "login" || view === "register") && (
               <div className="mt-4 space-y-3">
-                {/* Social Buttons */}
+                <small className="block text-center">Social sign-in is a demo.</small>
                 <button
                   type="button"
                   disabled={loading}
@@ -402,7 +330,17 @@ export default function AuthModal({
                   <div className="h-0.5 flex-1 bg-slate-800" />
                 </div>
 
-                {/* Email Form */}
+                {view === "register" && (
+                  <div className="flex justify-center gap-3">
+                    {AVATAR_COLORS.map(color => (
+                      <button key={color} type="button" aria-label={`Choose avatar color ${color}`}
+                        aria-pressed={avatarColor === color}
+                        onClick={() => setAvatarColor(color)}
+                        className="h-6 w-6 rounded-full aria-pressed:ring-2 ring-black ring-offset-2"
+                        style={{ backgroundColor: color }} />
+                    ))}
+                  </div>
+                )}
                 <form onSubmit={handleEmailAuth} className="space-y-2.5">
                   {view === "register" && (
                     <div>
@@ -469,10 +407,10 @@ export default function AuthModal({
                     className="pixel-btn-amber mt-1 w-full py-2.5 font-pixel text-xs font-bold tracking-wider disabled:opacity-60"
                   >
                     {loading
-                      ? "CHECKING PASSPORT..."
+                      ? "PLEASE WAIT..."
                       : view === "register"
-                      ? "ISSUE PASSPORT & JOIN"
-                      : "STAMP PASSPORT & SIGN IN"}
+                      ? "CREATE ACCOUNT"
+                      : "SIGN IN"}
                   </button>
                 </form>
               </div>
@@ -485,7 +423,7 @@ export default function AuthModal({
                   FORGOT PASSWORD
                 </div>
                 <p className="font-pixel-body text-xs text-slate-300">
-                  Enter the email linked to your Barkada Passport. We&apos;ll
+                  Enter the email linked to your account. We&apos;ll
                   generate a 6-digit recovery code.
                 </p>
                 <div>
@@ -557,6 +495,6 @@ export default function AuthModal({
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

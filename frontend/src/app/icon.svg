@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="52" fill="#ceff00"/>
+  <!-- Widen the split so it stays visible at browser-tab sizes. -->
+  <g transform="translate(26 43)" fill="#070706">
+    <path d="M0 170 82 0h44l3 6-68 164Z"/>
+    <path d="m109 98 30-76 65 148h-64Z"/>
+  </g>
+</svg>

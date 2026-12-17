@@ -5,6 +5,7 @@ import { ArrowDown, ArrowRight, ArrowUpRight, Minus, Plus, X } from "lucide-reac
 import { motion, useReducedMotion } from "framer-motion";
 import AuthModal, { AuthUser } from "./AuthModal";
 import GroupInvite from "./GroupInvite";
+import Wordmark from "./Wordmark";
 import ReceiptTransition from "./ReceiptTransition";
 import "./landing.css";
 
@@ -21,11 +22,7 @@ const pesos = (amount: number) =>
 function Brand() {
   return (
     <a className="brand" href="#home" aria-label="AmbagUp home">
-      <svg viewBox="0 0 60 56" aria-hidden="true">
-        <path transform="skewX(-13) translate(6 0)" fill="none" stroke="currentColor" strokeWidth="6"
-          d="M21 20V11a8 8 0 0 1 16 0v9h10a8 8 0 0 1 0 16H37v9a8 8 0 0 1-16 0v-9H11a8 8 0 0 1 0-16Z" />
-      </svg>
-      AmbagUp
+      <Wordmark />
     </a>
   );
 }

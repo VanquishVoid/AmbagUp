@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { ArrowUpRight, Check, Copy, Minus, Plus } from "lucide-react";
 import "./group-invite.css";
+import Wordmark from "./Wordmark";
 
 type Group = { name: string; count: number; goal: number };
 const storageKey = "ambagup_local_groups";
@@ -125,7 +126,7 @@ export default function GroupInvite() {
             e.currentTarget.style.removeProperty("--glint");
           }}>
             <div className="pass-top">
-              <span>AmbagUp</span>
+              <Wordmark />
               <span className="pass-code">GROUP PASS &nbsp; / &nbsp; {group ? "ISSUED" : "DRAFT"}</span>
             </div>
             <div className="pass-body">

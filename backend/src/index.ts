@@ -136,6 +136,6 @@ io.on("connection", (socket) => {
   );
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, process.env.BIND_HOST, () => {
   console.log(`AmbagUp backend listening on http://localhost:${PORT}`);
 });

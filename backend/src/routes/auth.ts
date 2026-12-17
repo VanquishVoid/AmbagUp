@@ -96,9 +96,13 @@ router.post("/login", async (req: Request, res: Response) => {
   res.json({ token, user: toSafeUser(user) });
 });
 
-// POST /api/auth/oauth (Google, Discord, Facebook — Dev OAuth ready for real provider tokens)
+// Development previews never accept an account identity from the browser.
 router.post("/oauth", async (req: Request, res: Response) => {
-  const { provider, email, name, avatarColor } = req.body ?? {};
+  if (process.env.NODE_ENV === "production") {
+    res.status(503).json({ error: "Social sign-in is not configured yet." });
+    return;
+  }
+  const { provider } = req.body ?? {};
   const allowed: AuthProvider[] = ["google", "discord", "facebook"];
 
   if (!allowed.includes(provider)) {
@@ -106,20 +110,18 @@ router.post("/oauth", async (req: Request, res: Response) => {
     return;
   }
 
-  const resolvedEmail =
-    typeof email === "string" && email.includes("@")
-      ? email.trim().toLowerCase()
-      : `traveler.${provider}@ambagup.dev`;
+  const resolvedEmail = `preview.${provider}@ambagup.invalid`;
 
   let user = await userRepository.findByEmail(resolvedEmail);
+  if (user && user.provider !== provider) {
+    res.status(409).json({ error: "This preview is unavailable." });
+    return;
+  }
   if (!user) {
     user = await userRepository.createUser({
       email: resolvedEmail,
-      name:
-        typeof name === "string" && name.trim().length > 0
-          ? name.trim()
-          : `${provider[0].toUpperCase()}${provider.slice(1)} Traveler`,
-      avatarColor: typeof avatarColor === "string" ? avatarColor : "#38bdf8",
+      name: `${provider[0].toUpperCase()}${provider.slice(1)} Preview`,
+      avatarColor: "#ceff00",
       provider,
       passwordHash: null,
     });

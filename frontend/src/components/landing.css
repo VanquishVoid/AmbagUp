@@ -40,7 +40,8 @@
   letter-spacing: -.08em;
   gap: .16em;
 }
-.brand svg { width: 1.45em; }
+.wordmark { display: inline-flex; align-items: center; gap: .18em; }
+.wordmark svg { width: 1.03em; height: .86em; flex: none; }
 .landing nav { gap: 4.4vw; font-size: clamp(17px, 1.55vw, 36px); font-weight: 800; }
 .landing nav button { gap: .22em; letter-spacing: inherit; }
 .landing nav button svg, .down svg, .fund-button svg { width: 1.13em; height: 1.13em; stroke-width: 2.5; }
@@ -236,25 +237,6 @@ body:has(dialog[open]) { overflow: hidden; }
 @media (min-aspect-ratio: 8/5) and (min-width: 721px) {
   .landing nav { gap: 2vw; font-size: 1.45vw; }
 }
-
-.account { padding: 24px; letter-spacing: normal; }
-.account * { font-family: DM, sans-serif; }
-.account button { font-size: 13px; border-radius: 8px; }
-.account button[aria-pressed] { border-radius: 50%; }
-.account button:not([aria-pressed]), .account input {
-  border: 1px solid #b5b5b5;
-  background: transparent;
-  color: black;
-  box-shadow: none;
-}
-.account button.pixel-btn-amber, .account button.border-amber-400, .account button:not([aria-pressed]):hover {
-  background: #111;
-  color: var(--lime);
-}
-.account label { font-size: 12px; margin: 10px 0 4px; color: #333; }
-.account input { margin: 0; }
-.account form button.text-sky-400 { padding: 6px; }
-.account small { font-size: 14px; }
 
 .split-copy .fund-button { width: fit-content; }
 .slip label {

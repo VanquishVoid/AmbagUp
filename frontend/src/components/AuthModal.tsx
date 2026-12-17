@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
-import PixelIcon from "./PixelIcon";
+import { useEffect, useRef, useState } from "react";
+import { Check, Eye, EyeOff, Moon, Sun, X } from "lucide-react";
+import Wordmark from "./Wordmark";
+import "./auth.css";
 
 export interface AuthUser {
   id: string;
@@ -17,483 +19,232 @@ interface AuthModalProps {
   onAuthenticated: (user: AuthUser, token: string) => void;
 }
 
-type AuthView = "login" | "register" | "forgot" | "reset";
+const screens = {
+  login: ["Admit", "One", "Welcome back", "Sign in"],
+  register: ["New", "Member", "Create account", "Create account"],
+  forgot: ["Recovery", "Pass", "Forgot password?", "Request reset code"],
+  reset: ["Recovery", "Pass", "Reset password", "Update password"],
+};
+type View = keyof typeof screens;
+type Session = { user: AuthUser; token: string };
+const providers = ["Google", "Facebook", "Discord"] as const;
+const colors = { Sky: "#38bdf8", Gold: "#fbbf24", Mint: "#4ade80", Pink: "#f472b6", Violet: "#a78bfa", Orange: "#fb923c" };
 
-const AVATAR_COLORS = [
-  "#38bdf8",
-  "#fbbf24",
-  "#4ade80",
-  "#f472b6",
-  "#a78bfa",
-  "#fb923c",
-];
+function ProviderLogo({ name }: { name: typeof providers[number] }) {
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      {name === "Google" ? (
+        <>
+          <path fill="#4285f4" d="M23.5 12.27c0-.83-.07-1.63-.21-2.4H12v4.54h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.27-2.09 3.58-5.17 3.58-8.75Z" />
+          <path fill="#34a853" d="M12 24c3.24 0 5.95-1.07 7.92-2.98l-3.87-3a7.15 7.15 0 0 1-10.8-3.75H1.23v3.1A12 12 0 0 0 12 24Z" />
+          <path fill="#fbbc05" d="M5.25 14.27a7.28 7.28 0 0 1 0-4.54V6.62H1.23a12 12 0 0 0 0 10.75Z" />
+          <path fill="#ea4335" d="M12 4.75c1.76 0 3.33.6 4.57 1.79l3.41-3.41A11.5 11.5 0 0 0 12 0 12 12 0 0 0 1.23 6.62l4.02 3.11A7.15 7.15 0 0 1 12 4.75Z" />
+        </>
+      ) : name === "Facebook" ? (
+        <>
+          <circle cx="12" cy="12" r="12" fill="#1877f2" />
+          <path fill="white" d="M10 23.8V15H7v-3.5h3V9q0-5 5-5l2.5.2v3.2h-1.8q-1.8 0-1.8 1.9v2.2h3.5l-.55 3.5H14v8.8q-2 .4-4 0Z" />
+        </>
+      ) : (
+        <path fill="#5865f2" fillRule="evenodd" d="M20.3 4.4a19 19 0 0 0-4.8-1.5l-.62 1.26a17 17 0 0 0-5.76 0L8.5 2.9a19 19 0 0 0-4.8 1.5C.65 9 .04 13.41.2 17.67a20 20 0 0 0 5.9 3L7.4 18.6l-1.9-.92.5-.4a14 14 0 0 0 12 0l.5.4-1.9.92 1.3 2.07a20 20 0 0 0 5.9-3C24 13.4 23.35 9 20.3 4.4ZM8 15.6a2 2.35 0 1 0 0-4.7 2 2.35 0 1 0 0 4.7Zm8 0a2 2.35 0 1 0 0-4.7 2 2.35 0 1 0 0 4.7Z" />
+      )}
+    </svg>
+  );
+}
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+function Foil({ view }: { view: View }) {
+  return (
+    <div className="auth-foil" aria-hidden="true">
+      <svg className="foil-lines" viewBox="0 0 340 520" preserveAspectRatio="xMidYMid slice">
+        {[[320, 350], [45, 10], [0, 510]].map(([x,y]) => (
+          <g key={x} transform={`translate(${x} ${y})`}>
+            {Array.from({ length: 64 }, (_, i) => (
+              <ellipse key={i} rx="218" ry="73" transform={`rotate(${i * 5.625}) translate(64 0)`} />
+            ))}
+          </g>
+        ))}
+      </svg>
+      <Wordmark />
+      <div key={view} className={"foil-title " + view}>
+        <span>{screens[view][0]}</span> <span>{screens[view][1]}</span>
+      </div>
+      <div className="foil-code"><div className="barcode" />Group pass</div>
+    </div>
+  );
+}
 
-export default function AuthModal({
-  isOpen,
-  onClose,
-  onAuthenticated,
-}: AuthModalProps) {
-  const [view, setView] = useState<AuthView>("login");
-  const [avatarColor, setAvatarColor] = useState<string>(AVATAR_COLORS[0]);
-
-  const [name, setName] = useState("");
+export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModalProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const request = useRef<AbortController | null>(null);
+  const [view, setView] = useState<View>("login");
+  const [dark, setDark] = useState(false);
+  const [avatarColor, setColor] = useState(colors.Sky);
   const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
   const [password, setPassword] = useState("");
-  const [resetCode, setResetCode] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-
+  const [code, setCode] = useState("");
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const social = view === "login" || view === "register";
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setDark(window.matchMedia("(prefers-color-scheme: dark)").matches);
+    dialog.current?.showModal();
+    dialog.current?.querySelector<HTMLElement>("h2")?.focus();
+    return () => request.current?.abort();
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!session) return;
+    const timer = window.setTimeout(() => {
+      onAuthenticated(session.user, session.token);
+    }, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 500 : 1350);
+    return () => window.clearTimeout(timer);
+  }, [session, onAuthenticated]);
+
+  function change(next: View, notice = "") {
+    setError("");
+    setInfo(notice);
+    setPassword("");
+    setCode("");
+    setShow(false);
+    setView(next);
+    dialog.current?.scrollTo(0, 0);
+    dialog.current?.querySelector<HTMLElement>("h2")?.focus();
+  }
+
+  async function submit(provider?: typeof providers[number]) {
+    if (loading || session) return;
+    setLoading(true);
+    setError("");
+    const controller = new AbortController();
+    request.current = controller;
+    const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000";
+    const endpoint = provider ? "oauth" : view === "forgot" ? "forgot-password"
+      : view === "reset" ? "reset-password" : view;
+    const body = provider ? { provider: provider.toLowerCase() }
+      : view === "register" ? { name: name.trim(), email, password, avatarColor }
+      : view === "login" ? { email, password }
+      : view === "forgot" ? { email } : { email, code, newPassword: password };
+    try {
+      const response = await fetch(`${api}/api/auth/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Please try again.");
+      if (view === "forgot") {
+        change("reset", data.devResetCode ? "Development code: " + data.devResetCode : data.message);
+      } else if (view === "reset") {
+        change("login", "Password updated. Sign in with your new password.");
+      } else if (data.user?.id && data.token) {
+        dialog.current?.scrollTo(0, 0);
+        setSession({ user: data.user, token: data.token });
+      } else {
+        throw new Error("Sign-in could not be confirmed.");
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error && !(err instanceof TypeError) && !(err instanceof SyntaxError)
+          ? err.message : "Couldn’t reach AmbagUp. Check your connection and try again.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
 
   if (!isOpen) return null;
 
-  const resetMessages = () => {
-    setError(null);
-    setInfo(null);
-  };
-
-  const handleSocialLogin = async (
-    provider: "google" | "discord" | "facebook"
-  ) => {
-    resetMessages();
-    setLoading(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/auth/oauth`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider,
-          email: email.includes("@") ? email : undefined,
-          name: name.trim() || undefined,
-          avatarColor,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Social sign-in failed.");
-      }
-      onAuthenticated(data.user, data.token);
-      onClose();
-    } catch (err) {
-      // Graceful local fallback if backend dev server isn't running yet
-      if (err instanceof TypeError) {
-        const fallbackUser: AuthUser = {
-          id: `local_${Date.now()}`,
-          email: email.includes("@")
-            ? email
-            : `traveler.${provider}@ambagup.dev`,
-          name:
-            name.trim() ||
-            `${provider[0].toUpperCase()}${provider.slice(1)} Traveler`,
-          avatarColor,
-          provider,
-        };
-        onAuthenticated(fallbackUser, "local-dev-session");
-        onClose();
-      } else {
-        setError(err instanceof Error ? err.message : "Sign-in failed.");
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleEmailAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetMessages();
-    setLoading(true);
-
-    const endpoint =
-      view === "register" ? "/api/auth/register" : "/api/auth/login";
-
-    try {
-      const res = await fetch(`${API_BASE}${endpoint}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email,
-          password,
-          name: view === "register" ? name : undefined,
-          avatarColor,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Authentication failed.");
-      }
-      onAuthenticated(data.user, data.token);
-      onClose();
-    } catch (err) {
-      if (err instanceof TypeError) {
-        setError(
-          "Backend API is offline. Start `cd backend; npm run dev` or use a Social Login button for offline preview."
-        );
-      } else {
-        setError(err instanceof Error ? err.message : "Authentication failed.");
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleForgotSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetMessages();
-    setLoading(true);
-
-    try {
-      const res = await fetch(`${API_BASE}/api/auth/forgot-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Could not send reset code.");
-      }
-      setInfo(
-        data.devResetCode
-          ? `Reset code issued! (Dev code: ${data.devResetCode})`
-          : data.message
-      );
-      if (data.devResetCode) {
-        setResetCode(data.devResetCode);
-      }
-      setView("reset");
-    } catch (err) {
-      if (err instanceof TypeError) {
-        setError(
-          "Backend API is offline. Start `cd backend; npm run dev` to test password reset."
-        );
-      } else {
-        setError(err instanceof Error ? err.message : "Request failed.");
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResetSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetMessages();
-    setLoading(true);
-
-    try {
-      const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, code: resetCode, newPassword }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Could not reset password.");
-      }
-      setInfo(data.message || "Password updated! Sign in with your new password.");
-      setPassword("");
-      setNewPassword("");
-      setResetCode("");
-      setView("login");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Reset failed.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
-    <dialog
-      aria-label="AmbagUp account"
-      ref={node => { if (node && !node.open) node.showModal(); }}
-      onCancel={onClose}
-      className="draft account"
-    >
-      <div>
-        <div>
-          <div>
-            {/* Header Row */}
-            <div className="flex items-center justify-between border-b-2 border-slate-800 pb-3">
-              {view === "login" || view === "register" ? (
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetMessages();
-                      setView("login");
-                    }}
-                    className={`border-2 px-3 py-1 font-pixel text-[11px] font-bold ${
-                      view === "login"
-                        ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                        : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    SIGN IN
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetMessages();
-                      setView("register");
-                    }}
-                    className={`border-2 px-3 py-1 font-pixel text-[11px] font-bold ${
-                      view === "register"
-                        ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                        : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    REGISTER
+    <dialog ref={dialog} className="auth-dialog" data-dark={dark} aria-labelledby="auth-title"
+      onCancel={e => session ? e.preventDefault() : onClose()}>
+      <div className="auth-pass" data-success={!!session} onPointerMove={e => {
+        if (e.pointerType !== "mouse") return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty("--shine", ((e.clientX - rect.left) / rect.width * 100) + "%");
+      }}>
+        <Foil view={view} />
+        <div className="auth-panel">
+          <div className="auth-tools">
+            <button aria-label={dark ? "Use light theme" : "Use dark theme"} onClick={() => setDark(!dark)}>
+              {dark ? <Sun /> : <Moon />}
+            </button>
+            <button aria-label="Close" onClick={onClose}><X /></button>
+          </div>
+          <h2 tabIndex={-1} id="auth-title">{screens[view][2]}</h2>
+          {info && <p role="status">{info}</p>}
+          {error && <p role="alert">{error}</p>}
+          <fieldset disabled={loading || !!session} key={view}>
+            {social && (
+              <>
+                <div className="auth-social">
+                  {providers.map(provider => (
+                    <button key={provider} onClick={() => submit(provider)} aria-describedby="demo-note">
+                      <ProviderLogo name={provider} />Continue with {provider}
+                    </button>
+                  ))}
+                </div>
+                <p id="demo-note">Social sign-in is a demo.</p>
+                <div className="auth-divider">or {view === "login" ? "sign in" : "register"} with email</div>
+              </>
+            )}
+            {view === "forgot" && <p>Enter your account email to request a six-digit code.</p>}
+            {view === "reset" && <p>Enter the code for {email} and choose a new password.</p>}
+            <form onSubmit={e => { e.preventDefault(); submit(); }}>
+              {view === "register" && (
+                <>
+                  <input aria-label="Nickname" placeholder="Nickname" autoComplete="nickname" required
+                    pattern=".*\S.*" maxLength={40} value={name} onChange={e => setName(e.target.value)} />
+                  <div className="auth-colors">Avatar
+                    {Object.entries(colors).map(([label, color]) =>
+                      <button type="button" key={color} aria-label={label + " avatar"} aria-pressed={color === avatarColor}
+                        style={{ background: color }} onClick={() => setColor(color)}>
+                        {color === avatarColor && <Check size={15} />}
+                      </button>)}
+                  </div>
+                </>
+              )}
+              {view === "reset" ? (
+                <input aria-label="Reset code" placeholder="Six-digit code" autoComplete="one-time-code"
+                  inputMode="numeric" required maxLength={6} pattern="[0-9]{6}"
+                  value={code} onChange={e => setCode(e.target.value)} />
+              ) : (
+                <input type="email" aria-label="Email address" placeholder="Email address" autoComplete="email"
+                  required value={email} onChange={e => setEmail(e.target.value)} />
+              )}
+              {view !== "forgot" && (
+                <div className="auth-password">
+                  <input type={show ? "text" : "password"} required minLength={6}
+                    aria-label={view === "reset" ? "New password" : "Password"}
+                    placeholder={view === "login" ? "Password" : "Password (6+ characters)"}
+                    autoComplete={view === "login" ? "current-password" : "new-password"}
+                    value={password} onChange={e => setPassword(e.target.value)} />
+                  <button type="button" onClick={() => setShow(!show)} aria-label={show ? "Hide password" : "Show password"}>
+                    {show ? <EyeOff /> : <Eye />}
                   </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetMessages();
-                    setView("login");
-                  }}
-                  className="font-pixel text-[11px] font-bold text-sky-300 hover:text-white"
-                >
-                  &lt;- BACK TO SIGN IN
-                </button>
               )}
-
-              <button
-                type="button"
-                onClick={onClose}
-                className="border-2 border-slate-700 p-1 text-slate-400 hover:border-white hover:text-white"
-                aria-label="Close login modal"
-              >
-                <PixelIcon name="close" className="h-4 w-4" />
+              {view === "login" && <button className="auth-link" type="button" onClick={() => change("forgot")}>Forgot password?</button>}
+              <button type="submit">{loading ? "Please wait…" : screens[view][3]}</button>
+            </form>
+            <div className="auth-switch">
+              {view === "login" ? "New to AmbagUp? " : view === "register" ? "Already a member? " : ""}
+              <button className="auth-link" onClick={() => change(view === "login" ? "register" : "login")}>
+                {view === "login" ? "Create account" : social ? "Sign in" : "Back to sign in"}
               </button>
             </div>
-
-            {/* Alerts */}
-            {error && (
-              <div className="mt-3 border-2 border-rose-500/80 bg-rose-950/60 px-3 py-2 font-pixel-body text-xs text-rose-200">
-                {error}
-              </div>
-            )}
-            {info && (
-              <div className="mt-3 border-2 border-emerald-500/80 bg-emerald-950/60 px-3 py-2 font-pixel-body text-xs text-emerald-200">
-                {info}
-              </div>
-            )}
-
-            {/* LOGIN & REGISTER VIEWS */}
-            {(view === "login" || view === "register") && (
-              <div className="mt-4 space-y-3">
-                <small className="block text-center">Social sign-in is a demo.</small>
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => handleSocialLogin("google")}
-                  className="pixel-btn-dark flex w-full items-center justify-center gap-2 py-2 font-pixel text-xs font-bold disabled:opacity-60"
-                >
-                  <span className="bg-white px-1.5 py-0.5 font-pixel text-[10px] font-bold text-slate-950">
-                    G
-                  </span>
-                  CONTINUE WITH GOOGLE
-                </button>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleSocialLogin("discord")}
-                    className="pixel-btn-dark flex items-center justify-center gap-1.5 py-2 font-pixel text-[11px] font-bold disabled:opacity-60"
-                  >
-                    <span className="bg-[#5865F2] px-1.5 py-0.5 text-[10px] text-white">
-                      D
-                    </span>
-                    DISCORD
-                  </button>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleSocialLogin("facebook")}
-                    className="pixel-btn-dark flex items-center justify-center gap-1.5 py-2 font-pixel text-[11px] font-bold disabled:opacity-60"
-                  >
-                    <span className="bg-[#1877F2] px-1.5 py-0.5 text-[10px] text-white">
-                      f
-                    </span>
-                    FACEBOOK
-                  </button>
-                </div>
-
-                {/* Divider */}
-                <div className="flex items-center gap-2 py-0.5 font-pixel text-[10px] text-slate-500">
-                  <div className="h-0.5 flex-1 bg-slate-800" />
-                  <span>OR EMAIL</span>
-                  <div className="h-0.5 flex-1 bg-slate-800" />
-                </div>
-
-                {view === "register" && (
-                  <div className="flex justify-center gap-3">
-                    {AVATAR_COLORS.map(color => (
-                      <button key={color} type="button" aria-label={`Choose avatar color ${color}`}
-                        aria-pressed={avatarColor === color}
-                        onClick={() => setAvatarColor(color)}
-                        className="h-6 w-6 rounded-full aria-pressed:ring-2 ring-black ring-offset-2"
-                        style={{ backgroundColor: color }} />
-                    ))}
-                  </div>
-                )}
-                <form onSubmit={handleEmailAuth} className="space-y-2.5">
-                  {view === "register" && (
-                    <div>
-                      <label className="block font-pixel text-[10px] text-slate-400">
-                        NICKNAME
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="e.g. Mika"
-                        className="mt-1 w-full border-2 border-slate-700 bg-slate-950 px-3 py-2 font-pixel-body text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                      />
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block font-pixel text-[10px] text-slate-400">
-                      EMAIL ADDRESS
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@barkada.ph"
-                      className="mt-1 w-full border-2 border-slate-700 bg-slate-950 px-3 py-2 font-pixel-body text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <label className="block font-pixel text-[10px] text-slate-400">
-                        PASSWORD
-                      </label>
-                      {view === "login" && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            resetMessages();
-                            setView("forgot");
-                          }}
-                          className="font-pixel text-[10px] text-sky-400 hover:text-sky-200 hover:underline"
-                        >
-                          FORGOT PASSWORD?
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      className="mt-1 w-full border-2 border-slate-700 bg-slate-950 px-3 py-2 font-pixel-body text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="pixel-btn-amber mt-1 w-full py-2.5 font-pixel text-xs font-bold tracking-wider disabled:opacity-60"
-                  >
-                    {loading
-                      ? "PLEASE WAIT..."
-                      : view === "register"
-                      ? "CREATE ACCOUNT"
-                      : "SIGN IN"}
-                  </button>
-                </form>
-              </div>
-            )}
-
-            {/* FORGOT PASSWORD — STEP 1: REQUEST 6-DIGIT CODE */}
-            {view === "forgot" && (
-              <form onSubmit={handleForgotSubmit} className="mt-4 space-y-3">
-                <div className="font-pixel text-xs font-bold text-amber-300">
-                  FORGOT PASSWORD
-                </div>
-                <p className="font-pixel-body text-xs text-slate-300">
-                  Enter the email linked to your account. We&apos;ll
-                  generate a 6-digit recovery code.
-                </p>
-                <div>
-                  <label className="block font-pixel text-[10px] text-slate-400">
-                    EMAIL ADDRESS
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@barkada.ph"
-                    className="mt-1 w-full border-2 border-slate-700 bg-slate-950 px-3 py-2 font-pixel-body text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="pixel-btn-amber w-full py-2.5 font-pixel text-xs font-bold tracking-wider disabled:opacity-60"
-                >
-                  {loading ? "ISSUING CODE..." : "SEND 6-DIGIT RESET CODE"}
-                </button>
-              </form>
-            )}
-
-            {/* FORGOT PASSWORD — STEP 2: ENTER CODE & NEW PASSWORD */}
-            {view === "reset" && (
-              <form onSubmit={handleResetSubmit} className="mt-4 space-y-3">
-                <div className="font-pixel text-xs font-bold text-emerald-300">
-                  SET NEW PASSWORD
-                </div>
-                <div>
-                  <label className="block font-pixel text-[10px] text-slate-400">
-                    6-DIGIT RESET CODE
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={6}
-                    value={resetCode}
-                    onChange={(e) => setResetCode(e.target.value)}
-                    placeholder="123456"
-                    className="mt-1 w-full border-2 border-slate-700 bg-slate-950 px-3 py-2 font-pixel text-sm tracking-[0.3em] text-white focus:border-emerald-400 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-pixel text-[10px] text-slate-400">
-                    NEW PASSWORD
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="mt-1 w-full border-2 border-slate-700 bg-slate-950 px-3 py-2 font-pixel-body text-sm text-white focus:border-emerald-400 focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="pixel-btn-amber w-full py-2.5 font-pixel text-xs font-bold tracking-wider disabled:opacity-60"
-                >
-                  {loading ? "UPDATING..." : "UPDATE PASSWORD"}
-                </button>
-              </form>
-            )}
-          </div>
+          </fieldset>
         </div>
+        {session && <div className="auth-success" role="status">
+          <strong>{session.user.provider === "local" ? "Access granted" : "Demo access"}</strong>
+          Welcome, {session.user.name}!
+        </div>}
       </div>
     </dialog>
   );

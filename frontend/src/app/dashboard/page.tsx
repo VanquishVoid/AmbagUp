@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff } from "lucide-react";
 import Wordmark from "@/components/Wordmark";
 import "@/components/landing.css";
@@ -58,7 +58,7 @@ export default function Dashboard() {
     const signIn = "Sign in to see your groups.";
     if (!token) return setError(signIn);
     const controller = new AbortController();
-    fetch((process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000") + "/api/dashboard", {
+    fetch("/api/dashboard", {
       headers: { Authorization: "Bearer " + token }, signal: controller.signal,
     }).then(async response => {
       if (response.status === 401) {
@@ -73,6 +73,9 @@ export default function Dashboard() {
     return () => controller.abort();
   }, []);
 
+  const activity = useMemo(() => (account?.groups ?? []).flatMap(g =>
+    g.expenses.map(item => ({ ...item, group: g, time: Date.parse(item.date) })))
+    .sort((a, b) => b.time - a.time), [account]);
   const root = "dash" + (dark ? " night" : "");
   if (!account) return <main className={root}><div className="gate">
     <a href="/"><Wordmark /></a><h1>{error || "Loading…"}</h1>
@@ -100,8 +103,6 @@ export default function Dashboard() {
     localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
     setHidden(!hidden);
   }}>{hidden ? <EyeOff /> : <Eye />}</button>;
-  const activity = groups.flatMap(g => g.expenses.map(item => ({ ...item, group: g })))
-    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   const open = (g: Group) => { setGroup(g); dialog.current?.showModal(); };
   const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
     const Icon = icons[i];

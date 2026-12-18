@@ -14,6 +14,14 @@ import {
 } from "../utils/authCrypto";
 
 const router = Router();
+function handle(action: (req: Request, res: Response) => Promise<void>) {
+  return (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    action(req, res).catch(() => {
+      if (!res.headersSent) res.status(503).json({ error: "Account service unavailable. Please try again shortly." });
+    });
+  };
+}
 
 function toSafeUser(user: UserRecord) {
   return {
@@ -27,7 +35,7 @@ function toSafeUser(user: UserRecord) {
 }
 
 // POST /api/auth/register
-router.post("/register", async (req: Request, res: Response) => {
+router.post("/register", handle(async (req, res) => {
   const { email, password, name, avatarColor } = req.body ?? {};
 
   if (!email || typeof email !== "string" || !email.includes("@")) {
@@ -41,7 +49,7 @@ router.post("/register", async (req: Request, res: Response) => {
     return;
   }
 
-  const existing = await userRepository.findByEmail(email);
+  const existing = await userRepository.findByEmail(email.trim());
   if (existing) {
     res.status(409).json({ error: "An account with this email already exists." });
     return;
@@ -69,10 +77,10 @@ router.post("/register", async (req: Request, res: Response) => {
   });
 
   res.status(201).json({ token, user: toSafeUser(user) });
-});
+}));
 
 // POST /api/auth/login
-router.post("/login", async (req: Request, res: Response) => {
+router.post("/login", handle(async (req, res) => {
   const { email, password } = req.body ?? {};
 
   if (!email || !password) {
@@ -80,7 +88,7 @@ router.post("/login", async (req: Request, res: Response) => {
     return;
   }
 
-  const user = await userRepository.findByEmail(String(email));
+  const user = await userRepository.findByEmail(String(email).trim());
   if (!user || !user.passwordHash || !verifyPassword(String(password), user.passwordHash)) {
     res.status(401).json({ error: "Invalid email or password." });
     return;
@@ -95,10 +103,10 @@ router.post("/login", async (req: Request, res: Response) => {
   });
 
   res.json({ token, user: toSafeUser(user) });
-});
+}));
 
 // Development previews never accept an account identity from the browser.
-router.post("/oauth", async (req: Request, res: Response) => {
+router.post("/oauth", handle(async (req, res) => {
   if (isSupabaseConfigured || process.env.NODE_ENV === "production") {
     res.status(503).json({ error: "Social sign-in is not configured yet." });
     return;
@@ -137,10 +145,10 @@ router.post("/oauth", async (req: Request, res: Response) => {
   });
 
   res.json({ token, user: toSafeUser(user) });
-});
+}));
 
 // POST /api/auth/forgot-password
-router.post("/forgot-password", async (req: Request, res: Response) => {
+router.post("/forgot-password", handle(async (req, res) => {
   if (isSupabaseConfigured) {
     res.status(503).json({ error: "Password recovery needs email delivery. Please contact your administrator." });
     return;
@@ -168,10 +176,10 @@ router.post("/forgot-password", async (req: Request, res: Response) => {
     devResetCode:
       process.env.NODE_ENV !== "production" && user ? code : undefined,
   });
-});
+}));
 
 // POST /api/auth/reset-password
-router.post("/reset-password", async (req: Request, res: Response) => {
+router.post("/reset-password", handle(async (req, res) => {
   const { email, code, newPassword } = req.body ?? {};
 
   if (!email || !code || !newPassword) {
@@ -205,10 +213,10 @@ router.post("/reset-password", async (req: Request, res: Response) => {
 
   await userRepository.consumeResetCode(normalized);
   res.json({ message: "Password updated! You can now sign in." });
-});
+}));
 
 // GET /api/auth/me
-router.get("/me", async (req: Request, res: Response) => {
+router.get("/me", handle(async (req, res) => {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
     res.status(401).json({ error: "Missing authorization token." });
@@ -233,6 +241,6 @@ router.get("/me", async (req: Request, res: Response) => {
           provider: payload.provider,
         },
   });
-});
+}));
 
 export default router;

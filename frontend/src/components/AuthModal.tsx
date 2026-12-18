@@ -89,6 +89,36 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
   const [loading, setLoading] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
   const social = view === "login" || view === "register";
+  const exchanged = useRef(false);
+  const [google, setGoogle] = useState<boolean>();
+
+  useEffect(() => {
+    fetch("/api/auth/providers").then(response => response.json())
+      .then(data => setGoogle(data.google === true)).catch(() => setGoogle(false));
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const code = params.get("code");
+    if (exchanged.current || (!code && !params.has("error"))) return;
+    exchanged.current = true;
+    const verifier = sessionStorage.getItem("ambagup_pkce");
+    sessionStorage.removeItem("ambagup_pkce");
+    history.replaceState(null, "", "/?login=1");
+    if (!code || !verifier) {
+      setError("Google sign-in was interrupted. Please try again.");
+      return;
+    }
+    setLoading(true);
+    fetch("/api/auth/google", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, verifier }),
+    }).then(async response => {
+      const data = await response.json();
+      if (!response.ok || !data.token) setError(data.error || "Please try again.");
+      else setSession(data);
+    }).catch(() => setError("Couldn’t reach the sign-in service.")).finally(() => setLoading(false));
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -102,7 +132,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     if (!session) return;
     const timer = window.setTimeout(() => {
       onAuthenticated(session.user, session.token);
-    }, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 500 : 1350);
+    }, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450);
     return () => window.clearTimeout(timer);
   }, [session, onAuthenticated]);
 
@@ -123,15 +153,14 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     setError("");
     const controller = new AbortController();
     request.current = controller;
-    const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000";
-    const endpoint = provider ? "oauth" : view === "forgot" ? "forgot-password"
+    const endpoint = provider === "Google" ? "google" : provider ? "oauth" : view === "forgot" ? "forgot-password"
       : view === "reset" ? "reset-password" : view;
     const body = provider ? { provider: provider.toLowerCase() }
       : view === "register" ? { name: name.trim(), email, password, avatarColor }
       : view === "login" ? { email, password }
       : view === "forgot" ? { email } : { email, code, newPassword: password };
     try {
-      const response = await fetch(`${api}/api/auth/${endpoint}`, {
+      const response = await fetch(`/api/auth/${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -139,7 +168,14 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Please try again.");
-      if (view === "forgot") {
+      if (provider === "Google") {
+        if (location.origin !== data.origin) {
+          location.assign(data.origin + "/?login=1");
+          return;
+        }
+        sessionStorage.setItem("ambagup_pkce", data.verifier);
+        location.assign(data.url);
+      } else if (view === "forgot") {
         change("reset", data.devResetCode ? "Development code: " + data.devResetCode : data.message);
       } else if (view === "reset") {
         change("login", "Password updated. Sign in with your new password.");
@@ -184,13 +220,13 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
             {social && (
               <>
                 <div className="auth-social">
-                  {providers.map(provider => (
-                    <button key={provider} onClick={() => submit(provider)} aria-describedby="demo-note">
+                  {providers.filter(provider => provider === "Google").map(provider => (
+                    <button key={provider} disabled={!google} onClick={() => submit(provider)} aria-describedby="demo-note">
                       <ProviderLogo name={provider} />Continue with {provider}
                     </button>
                   ))}
                 </div>
-                <p id="demo-note">Social sign-in is a demo.</p>
+                <p id="demo-note">{google === false ? "Google is unavailable. Use your email below." : google ? "" : "Checking Google availability…"}</p>
                 <div className="auth-divider">or {view === "login" ? "sign in" : "register"} with email</div>
               </>
             )}
@@ -242,7 +278,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
           </fieldset>
         </div>
         {session && <div className="auth-success" role="status">
-          <strong>{session.user.provider === "local" ? "Access granted" : "Demo access"}</strong>
+          <strong>Access granted</strong>
           Welcome, {session.user.name}!
         </div>}
       </div>

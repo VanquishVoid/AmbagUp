@@ -21,6 +21,7 @@ function cents(value: unknown) {
 export function balance(user: string, expenses: Expense[], payments: Payment[]) {
   let net = 0;
   const outstanding = new Map<string, Map<string, number>>();
+  const byId = new Map(expenses.map(expense => [expense.id, expense]));
   for (const expense of expenses) {
     const { paid_by, splits } = expense;
     if (!paid_by || !splits || typeof splits !== "object" || Array.isArray(splits)) return null;
@@ -33,7 +34,7 @@ export function balance(user: string, expenses: Expense[], payments: Payment[]) 
   }
   for (const payment of payments) {
     if (["pending", "rejected"].includes(payment.status)) continue;
-    const expense = expenses.find(item => item.id === payment.expense_id);
+    const expense = payment.expense_id && byId.get(payment.expense_id);
     if (!expense || payment.status !== "verified" || payment.user_id === expense.paid_by) return null;
     const amount = cents(payment.amount);
     const remaining = outstanding.get(expense.id);
@@ -50,6 +51,16 @@ export function balance(user: string, expenses: Expense[], payments: Payment[]) 
 function complete<T>(result: { error: unknown; data: T[] | null; count: number | null }) {
   if (result.error || !result.data || result.count !== result.data.length) throw Error("Incomplete query");
   return result.data;
+}
+
+function byRoom<T extends { room_id: string }>(rows: T[]) {
+  const index = new Map<string, T[]>();
+  for (const row of rows) {
+    const list = index.get(row.room_id);
+    if (list) list.push(row);
+    else index.set(row.room_id, [row]);
+  }
+  return index;
 }
 
 export default async function dashboard(req: Request, res: Response) {
@@ -81,12 +92,15 @@ export default async function dashboard(req: Request, res: Response) {
       db.from("expenses").select("id,room_id,title,total_amount,splits,paid_by,created_at", exact).in("room_id", ids).order("created_at", { ascending: false }).then(complete),
       db.from("payments").select("room_id,expense_id,user_id,amount,status", exact).in("room_id", ids).then(complete),
     ]);
+    const roomExpenses = byRoom(expenses);
+    const roomMembers = byRoom(members);
+    const roomPayments = byRoom(payments);
     res.json({ name: user.name, groups: rooms.map(room => {
-      const entries = expenses.filter(item => item.room_id === room.id);
+      const entries = roomExpenses.get(room.id) ?? [];
       return {
         ...room,
-        members: members.filter(item => item.room_id === room.id).length,
-        balance: balance(user.id, entries, payments.filter(item => item.room_id === room.id)),
+        members: roomMembers.get(room.id)?.length ?? 0,
+        balance: balance(user.id, entries, roomPayments.get(room.id) ?? []),
         expenses: entries.map(item => ({
           title: item.title, amount: item.total_amount, date: item.created_at, mine: item.paid_by === user.id,
         })),

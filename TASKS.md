@@ -9,7 +9,16 @@
 
 The dashboard reads Supabase memberships, expenses and verified payments. Use `/dashboard?demo=1` for sample data and `/dashboard` for signed-in testing. The checklist below is the current assignment list. The detailed feature inventory follows the historical notes.
 
+### Group Room handoff
+
+- [ ] **Project lead** — Own the responsive room layout, motion and shared visual components. Proposed direction is concept 03, the receipt ledger with an always-visible balance and mobile actions. Use a fixture until Clark connects the data. Keep chat and settlement accessible as separate views.
+- [ ] **Clark** — Own room data, permissions, sockets and action handlers. Expose membership, expenses, balances and chat to the room UI. Test joining from another device and reconnecting without duplicate events.
+- [ ] **Marnol** — Own receipt scanning and identity services. Supply the editable scan result to Clark’s form. A failed scan must leave manual entry usable.
+
 ### Marnol · AI integration and account services
+
+- [ ] **First priority with the project owner** — Enable Google in Supabase Auth with the Google web client ID and secret. Register Supabase’s callback in Google Cloud. Allow the exact `FRONTEND_URL` followed by `/?login=1` in Supabase, including `http://127.0.0.1:3012/?login=1` for this preview. Set the server’s `SUPABASE_PUBLISHABLE_KEY`. Keep secrets out of Git. The app already starts PKCE and exchanges the code at `POST /api/auth/google`. Verify first login, returning users, cancellation and email collisions. Never auto-link a password account.
+- [ ] Verify email registration, duplicate email handling, sign-out and sign-in with a dedicated staging account and confirm the dashboard opens after reload. Set the frontend build’s `API_URL` to the Express origin for the same-origin `/api` proxy.
 
 - [ ] Replace the sample response at `POST /api/ai/scan-receipt` with server-side Gemini integration. Require authentication and room membership, restrict file types and sizes, rate-limit uploads and keep credentials and receipt contents out of client bundles and logs.
 - [ ] Build the receipt capture, upload and review UI. Extract merchant, date, items, quantities, fees, discounts and PHP total. Flag mismatches and uncertain fields. Allow edits, cancellation, retry and manual entry when offline or over quota. Pass only a confirmed draft to Clark’s expense form.
@@ -20,7 +29,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 ### Clark · Groups, expenses and settlement
 
 - [ ] Replace device-only invitations with atomic room and owner creation, invite links, QR codes and idempotent joining. Persist memberships and enforce roles on every HTTP and socket action. Supply a development room with three test accounts for Marnol.
-- [ ] Finish the responsive group workspace in section 5. Persist the money pot, chat, polls, reminders and expense cards. Reconnect without duplicates and sync activity and balances across devices.
+- [ ] Connect the project lead’s group workspace to the services in section 5. Persist the money pot, chat, polls, reminders and expense cards. Reconnect without duplicates and sync activity and balances across devices.
 - [ ] Build a shared manual and AI-assisted expense editor. Implement the split modes and ledger in section 6, including rounding, corrections, proof uploads, treasury approval, payment details, exports and badges. Keep payment proofs private.
 - [ ] Validate membership, shares and outstanding amounts on the server. Make verification atomic and idempotent. Refresh the group and dashboard after changes. Provide loading, empty, error and retry states.
 - [ ] Deploy the frontend against Marnol’s API. Verify links, mobile navigation, keyboard access, privacy mode and all visible actions using the production build.
@@ -30,7 +39,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [ ] Agree on the editable receipt draft before building the two flows. Use a test fixture with merchant, date, line items, fees, discount and total. Clark’s save endpoint owns validation and persistence. Store `paid_by` and `splits` keyed by member ID in PHP, comparing totals in integer centavos. Link payments to `expense_id` and count only verified amounts.
 - [ ] **Marnol and Clark** — Test a new account through sign-in, group creation, invite acceptance, receipt correction, split, repayment, confirmation and export on desktop and phone. Repeat with AI disabled using manual entry.
 - [ ] **Clark** — A ₱600 equal split between three members gives the payer ₱400 credit. A pending ₱200 changes nothing. Verification reduces credit to ₱200 exactly once. Confirm the last payment settles the group, survives reload and stays invisible to a nonmember.
-- [ ] **Marnol and Clark** — Run both production builds and `node --test test/dashboard.test.cjs` from the built backend. Record the staging URL, test results and setup instructions in the release PR. Verify the deployed site with test accounts before marking the website complete.
+- [ ] **Marnol and Clark** — Run both production builds and `node --test test/auth.test.cjs test/dashboard.test.cjs` from the built backend. Record the staging URL, test results and setup instructions in the release PR. Verify the deployed site with test accounts before marking the website complete.
 
 ## Historical milestones
 

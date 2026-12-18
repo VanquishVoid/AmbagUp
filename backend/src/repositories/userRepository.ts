@@ -72,13 +72,14 @@ export const userRepository = {
     return usersByEmail.get(normalizedEmail) ?? null;
   },
 
-  async createUser(input: Omit<UserRecord, "id" | "createdAt">): Promise<UserRecord> {
+  async createUser(input: Omit<UserRecord, "id" | "createdAt">, id?: string): Promise<UserRecord> {
     const normalizedEmail = input.email.toLowerCase();
 
     if (supabaseAdmin) {
       const { data, error } = await supabaseAdmin
         .from("users")
         .insert({
+          ...(id ? { id } : {}),
           email: normalizedEmail,
           name: input.name,
           avatar_color: input.avatarColor,

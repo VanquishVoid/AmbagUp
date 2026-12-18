@@ -1,0 +1,154 @@
+.dash {
+  --bg:#f8f8f2; --ink:#12130f; --muted:#62645c; --line:#d7d8ce; --lime:#ceff00;
+  background:var(--bg); color:var(--ink); min-height:100svh;
+  font:600 16px/1.3 DM,sans-serif; letter-spacing:-.035em;
+}
+.dash.night { --bg:#181914; --ink:#fafaf2; --muted:#b1b2a6; --line:#404139 }
+.dash .wrap { width:min(90%,1190px); margin:auto }
+.dash :is(button,a,.hello,.sectionTitle,.dash-sum span,.detail,.initial,.dash-paper,label,header .wrap,nav) { display:flex; align-items:center; gap:10px }
+.dash button,.dash a { transition:background .2s,transform .2s,color .2s }
+.dash svg:not(.engrave,.wordmark svg) { width:19px; height:19px; stroke-width:2.1; flex:none }
+.dash header { background:#10110e; color:white }
+.dash header .wrap { height:78px; gap:22px }
+.dash .wordmark { font:950 30px/1 DM,sans-serif; letter-spacing:-.08em }
+.dash .wordmark svg { color:var(--lime) }
+.dash nav { margin:auto; gap:6px }
+.dash nav button,.dash .exit { font-size:14px; padding:11px 18px; border-radius:30px; font-weight:750 }
+.dash nav button:hover,.dash .exit:hover { background:#30312c }
+.dash nav button[aria-current] { background:var(--lime); color:black }
+.dash .initial { border-radius:50%; width:37px; height:37px; justify-content:center; background:linear-gradient(120deg,#95efff,#ffbbec,#ffff98); color:black; font-weight:900 }
+.dash .exit { border:1px solid #55564c }
+.dash .board { padding:46px 0 80px; animation:arrive .45s ease-out }
+.dash .hello,.dash .sectionTitle,.dash .detail { justify-content:space-between }
+.dash .hello { margin-bottom:28px }
+.dash h1,.dash h2,.dash strong { font:400 clamp(52px,5.7vw,82px)/1.1 Anton,sans-serif; text-transform:uppercase; letter-spacing:-.022em; overflow-wrap:anywhere }
+.dash h2 { font-size:clamp(28px,2.6vw,39px) }
+.dash small { color:var(--muted); font-size:13px; display:block; font-weight:600; letter-spacing:-.01em }
+.dash .hello small,.dash .ledger>small,.dash .stub small { font:700 11px/1.3 monospace; text-transform:uppercase; letter-spacing:.12em; margin-bottom:10px }
+.dash .action { background:var(--lime); color:black; padding:16px 24px; border-radius:32px; font-weight:850; white-space:nowrap }
+.dash .action:hover { transform:translateY(-3px); box-shadow:0 4px var(--ink) }
+.dash .foil {
+  position:relative; isolation:isolate; overflow:hidden; color:#0d0e0b;
+  display:grid; grid-template-columns:1fr 1fr 17%; align-items:center;
+  padding:40px 0; border-radius:22px;
+  background:radial-gradient(ellipse at 20% 105%,#ffe6b2,transparent 38%),
+    radial-gradient(ellipse at 73% 120%,#f4c4ff,transparent 50%),
+    linear-gradient(125deg,#b8a4ff,#f2cdfa 15%,#bef9fa 32%,#a4cdff 47%,#e2dbff 60%,#fbffb6 80%,#8becff);
+  mask:radial-gradient(circle at 83% 0,transparent 12px,#000 13px) top/100% 51% no-repeat,
+    radial-gradient(circle at 83% 100%,transparent 12px,#000 13px) bottom/100% 51% no-repeat;
+}
+.dash .engrave,.dash .foil:after { position:absolute; width:100%; height:100%; z-index:-1; inset:0; fill:none; stroke:#43468c44; stroke-width:.65 }
+.dash .foil:after { content:""; background:linear-gradient(110deg,transparent 40%,#ffffff8a,transparent 60%); animation:glint 9s ease-in-out infinite }
+.dash .dash-sum { padding:0 10%; min-width:0; container-type:inline-size }
+.dash .dash-sum small { color:#20211e; margin-top:10px; font-weight:750 }
+.dash .dash-sum em { font:850 .68em/1 DM,sans-serif; margin-right:.065em; vertical-align:.13em }
+.dash .settled { display:flex; align-items:center; gap:6px; font-weight:750 }
+.dash .settled:before { content:"✓"; display:grid; place-content:center; border:1px solid; width:16px; height:16px; border-radius:50%; font-size:11px }
+.dash .ledgerHeading { margin-top:22px; font-weight:850; display:flex; justify-content:space-between }
+.dash .ledgerHeading span { background:var(--lime); color:#10110e; border-radius:24px; padding:2px 10px; font-size:13px }
+.dash .dash-sum+.dash-sum { border-left:1px solid #14191459 }
+.dash .dash-sum span { font-weight:850; font-size:18px }
+.dash .dash-sum span svg { background:black; color:white; border-radius:100%; padding:6px; width:31px; height:31px }
+.dash .dash-sum+.dash-sum svg { background:var(--lime); color:black }
+.dash strong { display:block; margin-top:14px; font-size:clamp(54px,6.5vw,96px); letter-spacing:0 }
+.dash .stub { text-align:center; border-left:2px dashed #191a1760; height:100%; display:grid; align-content:end; padding:0 18% }
+.dash .dash-barcode { height:59px; background:repeating-linear-gradient(90deg,#121212 0 2px,transparent 2px 4px,#121212 4px 5px,transparent 5px 7px,#121212 7px 12px,transparent 12px 14px,#121212 14px 17px,transparent 17px 22px) }
+.dash .stub small { color:black; margin:8px 0; font-size:10px }
+.dash .privacy { position:absolute; right:3%; top:14%; background:#ffffff78; border-radius:50%; padding:10px }
+.dash .panels { display:grid; grid-template-columns:1.65fr 1fr; gap:5%; margin-top:48px }
+.dash .panels section { min-width:0 }
+.dash .sectionTitle { padding-bottom:19px; border-bottom:2px solid }
+.dash sup { font:800 14px DM; vertical-align:middle; color:black; background:var(--lime); padding:4px 10px; border-radius:20px; top:-4px }
+.dash label,.dash .sectionTitle button { font-size:14px; height:39px }
+.dash label { border:1px solid var(--line); border-radius:28px; padding:0 14px }
+.dash input { background:none; width:104px }
+.dash .groupRow,.dash .entry { display:flex; text-align:left; width:100%; border-bottom:1px solid var(--line); align-items:center; padding:17px 0; gap:16px }
+.dash .groupRow:hover,.dash button.entry:hover { background:color-mix(in srgb,var(--ink) 5%,transparent) }
+.dash .cover { display:block; width:100px; height:68px; background:url(/groups.webp) center top / auto 306%; border-radius:10px; flex:none }
+.dash .foodtrip { background-position:center center }
+.dash .class { background-position:center bottom }
+.dash .desc { flex:1; font-size:21px; font-weight:800; overflow-wrap:anywhere; min-width:0 }
+.dash .desc small { margin-top:4px }
+.dash b { text-align:right; font-weight:850 }
+.dash mark { display:inline-block; background:#ffccb8; color:black; padding:1px 6px; margin-top:3px; border-radius:5px }
+.dash mark.gain { background:var(--lime) }
+.dash .entry { gap:12px; padding:15px 0 }
+.dash .entry .desc { font-size:16px }
+.dash .dash-paper { border:1px solid var(--line); width:42px; height:42px; border-radius:50%; justify-content:center }
+.dash p { color:var(--muted); margin-top:22px; line-height:1.6 }
+.dash dialog { background:var(--bg); color:var(--ink); border-radius:20px; width:min(92%,500px); margin:auto }
+.dash dialog::backdrop { background:#0009; backdrop-filter:blur(6px) }
+.dash dialog .cover { width:100%; height:auto; aspect-ratio:3; padding:15px; border-radius:0 }
+.dash dialog button { margin-left:auto; background:white; padding:10px; border-radius:50%; color:black }
+.dash .ledger { padding:24px }
+.dash .detail { margin-top:24px; border-block:1px solid var(--line); padding:14px 0; font-size:14px }
+.dash .detail b { display:block; font-size:24px; text-align:left }
+.dash .gate { min-height:100svh; display:grid; justify-items:center; text-align:center; align-content:center; gap:30px }
+@keyframes arrive { from { opacity:0; transform:translateY(12px) } }
+@keyframes glint { 0% { transform:translateX(-80%) } 35%,100% { transform:translateX(80%) } }
+@media(max-width:960px) {
+  .dash .panels { grid-template-columns:100%; gap:40px }
+  .dash header .wrap { gap:14px }
+  .dash nav button { padding:10px }
+  .dash .stub { padding:0 12% }
+}
+@media(max-width:800px) {
+  .dash header .wrap { height:65px }
+  .dash header a:first-child { margin-right:auto }
+  .dash .exit { padding:8px 12px; font-size:12px }
+  .dash .wordmark { font-size:25px }
+  .dash nav { position:fixed; bottom:0; left:0; right:0; background:#10110e; z-index:5; justify-content:space-around; padding:10px 0 calc(10px + env(safe-area-inset-bottom)) }
+  .dash nav button { font-size:12px; gap:5px; flex-direction:column; padding:8px 17px; border-radius:18px }
+  .dash .board { padding:32px 0 120px }
+  .dash .action { padding:12px 15px; font-size:14px; gap:4px }
+  .dash .hello { margin-bottom:20px }
+  .dash .hello small { font-size:9px }
+  .dash .foil { grid-template-columns:1fr 1fr; padding:22px 0 14px; mask:radial-gradient(circle at 0 calc(100% - 55px),transparent 8px,#000 9px) left/51% 100% no-repeat,radial-gradient(circle at 100% calc(100% - 55px),transparent 8px,#000 9px) right/51% 100% no-repeat }
+  .dash .dash-sum small { margin-top:7px; font-size:12px }
+  .dash .dash-sum span { font-size:14px; gap:5px }
+  .dash strong { font-size:clamp(36px,10vw,64px); margin-top:10px }
+  .dash .stub { grid-column:span 2; margin:21px 12px 0; height:auto; border:0; border-top:1px dashed #15151588; display:flex; justify-content:space-between; align-items:center; padding:11px 50px 0 6px }
+  .dash .privacy { top:auto; bottom:11px; padding:7px }
+  .dash .dash-barcode { height:24px; width:42% }
+  .dash .panels { margin-top:32px }
+  .dash .sectionTitle { padding-bottom:12px }
+  .dash .groupRow { gap:11px; padding:14px 0 }
+  .dash .groupRow>small,.dash .groupRow>svg { display:none }
+  .dash .cover { width:66px; height:54px }
+  .dash .desc { font-size:17px }
+  .dash small { font-size:12px }
+  .dash label { gap:5px; font-size:12px; padding:0 9px }
+  .dash input { width:76px }
+  .dash .entry { font-size:14px }
+}
+.dash .breakdown { margin-top:6px; gap:6px; font-size:14px; font-weight:800; min-height:28px }
+.dash .breakdown:hover { text-decoration:underline; text-underline-offset:4px }
+.dash .breakdown svg { transition:transform .2s }
+.dash .breakdown:hover svg { transform:translateX(4px) }
+.dash .balanceFilters { display:flex; gap:6px; flex-wrap:wrap; margin:18px 0 6px }
+.dash .balanceFilters button { padding:10px 16px; border:1px solid var(--line); border-radius:30px; font-size:14px }
+.dash .balanceFilters button[aria-pressed=true] { background:var(--ink); color:var(--bg) }
+.dash .hello .privacy { position:static; margin-left:auto; background:transparent; border:1px solid var(--line) }
+.dash :is(a,button):focus-visible,.dash label:focus-within { outline:3px solid #8876ff; outline-offset:2px }
+.dash input:focus { outline:none }
+.dash dialog[open] { animation:arrive .25s ease-out; overscroll-behavior:contain }
+html:has(.dash dialog[open]) { overflow:hidden }
+@media(max-width:600px) {
+  .dash dialog { width:100%; max-width:100%; max-height:90dvh; margin:auto 0 0; border-radius:22px 22px 0 0 }
+  .dash .ledger { padding:20px 20px calc(20px + env(safe-area-inset-bottom)) }
+  .dash .balanceFilters button { padding:9px 11px; font-size:12px }
+  .dash .breakdown { font-size:12px }
+  .dash .hello:has(.privacy) h1 { font-size:clamp(32px,10vw,50px) }
+  .dash .hello { flex-wrap:wrap }
+  .dash .sectionTitle { flex-wrap:wrap }
+  .dash .hello>div { max-width:calc(100% - 132px) }
+}
+@media(max-width:365px) {
+  .dash .initial { display:none }
+  .dash .sectionTitle h2 { font-size:23px }
+  .dash .dash-sum { padding:0 7% }
+}
+@media(prefers-reduced-motion:reduce) {
+  .dash .foil:after,.dash .board,.dash dialog[open] { animation:none }
+  .dash .breakdown svg { transition:none }
+}

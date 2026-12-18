@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { isSupabaseConfigured } from "../lib/supabase";
 import {
   AuthProvider,
   UserRecord,
@@ -98,7 +99,7 @@ router.post("/login", async (req: Request, res: Response) => {
 
 // Development previews never accept an account identity from the browser.
 router.post("/oauth", async (req: Request, res: Response) => {
-  if (process.env.NODE_ENV === "production") {
+  if (isSupabaseConfigured || process.env.NODE_ENV === "production") {
     res.status(503).json({ error: "Social sign-in is not configured yet." });
     return;
   }
@@ -140,6 +141,10 @@ router.post("/oauth", async (req: Request, res: Response) => {
 
 // POST /api/auth/forgot-password
 router.post("/forgot-password", async (req: Request, res: Response) => {
+  if (isSupabaseConfigured) {
+    res.status(503).json({ error: "Password recovery needs email delivery. Please contact your administrator." });
+    return;
+  }
   const { email } = req.body ?? {};
 
   if (!email || typeof email !== "string" || !email.includes("@")) {

@@ -1,11 +1,38 @@
 # AmbagUp — Feature Roadmap & Team Task Checklist
 
-> **Project**: 16-bit retro pixel-art Messenger-style group chat, animated Money Pot, and expense tracker for barkadas, classes, and trips.
+> AmbagUp helps friends and classmates track shared expenses, see who paid what and settle group balances.
 > **Stack**: Next.js 15 + TypeScript + Tailwind CSS (`frontend/`) • Express + TypeScript + Socket.io (`backend/`) • Gemini Free Model (Phase 2).
 
 ---
 
-## Completed So Far
+## Website completion plan
+
+The dashboard reads Supabase memberships, expenses and verified payments. Use `/dashboard?demo=1` for sample data and `/dashboard` for signed-in testing. The checklist below is the current assignment list. The detailed feature inventory follows the historical notes.
+
+### Marnol · AI integration and account services
+
+- [ ] Replace the sample response at `POST /api/ai/scan-receipt` with server-side Gemini integration. Require authentication and room membership, restrict file types and sizes, rate-limit uploads and keep credentials and receipt contents out of client bundles and logs.
+- [ ] Build the receipt capture, upload and review UI. Extract merchant, date, items, quantities, fees, discounts and PHP total. Flag mismatches and uncertain fields. Allow edits, cancellation, retry and manual entry when offline or over quota. Pass only a confirmed draft to Clark’s expense form.
+- [ ] Connect the chat parser, proof extraction and group summary in section 8. Require human confirmation for expenses and treasurer approval for repayments. Test blurred receipts, duplicate submissions, incorrect totals and unavailable AI.
+- [ ] Complete section 7 with real provider callbacks and emailed reset codes. Enforce expiry, single use and attempt limits. Remove development shortcuts from the deployed flow. Test login, logout, recovery and expired links.
+- [ ] Document server configuration and Supabase access policies. Verify browser keys cannot read password hashes, reset codes, private receipts or unrelated groups. Deploy the API with production origins and secrets and verify health checks.
+
+### Clark · Groups, expenses and settlement
+
+- [ ] Replace device-only invitations with atomic room and owner creation, invite links, QR codes and idempotent joining. Persist memberships and enforce roles on every HTTP and socket action. Supply a development room with three test accounts for Marnol.
+- [ ] Finish the responsive group workspace in section 5. Persist the money pot, chat, polls, reminders and expense cards. Reconnect without duplicates and sync activity and balances across devices.
+- [ ] Build a shared manual and AI-assisted expense editor. Implement the split modes and ledger in section 6, including rounding, corrections, proof uploads, treasury approval, payment details, exports and badges. Keep payment proofs private.
+- [ ] Validate membership, shares and outstanding amounts on the server. Make verification atomic and idempotent. Refresh the group and dashboard after changes. Provide loading, empty, error and retry states.
+- [ ] Deploy the frontend against Marnol’s API. Verify links, mobile navigation, keyboard access, privacy mode and all visible actions using the production build.
+
+### Shared contract and release checks
+
+- [ ] Agree on the editable receipt draft before building the two flows. Use a test fixture with merchant, date, line items, fees, discount and total. Clark’s save endpoint owns validation and persistence. Store `paid_by` and `splits` keyed by member ID in PHP, comparing totals in integer centavos. Link payments to `expense_id` and count only verified amounts.
+- [ ] **Marnol and Clark** — Test a new account through sign-in, group creation, invite acceptance, receipt correction, split, repayment, confirmation and export on desktop and phone. Repeat with AI disabled using manual entry.
+- [ ] **Clark** — A ₱600 equal split between three members gives the payer ₱400 credit. A pending ₱200 changes nothing. Verification reduces credit to ₱200 exactly once. Confirm the last payment settles the group, survives reload and stays invisible to a nonmember.
+- [ ] **Marnol and Clark** — Run both production builds and `node --test test/dashboard.test.cjs` from the built backend. Record the staging URL, test results and setup instructions in the release PR. Verify the deployed site with test accounts before marking the website complete.
+
+## Historical milestones
 
 ### 1. Project & Workspace Setup
 - [x] Separate `frontend/` (Next.js App Router) and `backend/` (Express + Socket.io) structure
@@ -44,10 +71,10 @@
 
 ---
 
-## Next Up (Team Tasks)
+## Feature inventory
 
-### 4. Database Integration *(DB Teammate)*
-- [ ] Connect database (PostgreSQL / Supabase / MongoDB) in `backend/src/repositories/userRepository.ts`
+### 4. Database Integration (Marnol and Clark)
+- [x] Connect Supabase in `backend/src/repositories/userRepository.ts`
 - [ ] Design & migrate schemas for `users`, `password_resets`, `rooms`, `room_members`, `messages`, `expenses`, `payments`, `polls`
 - [ ] Persist trip rooms, chat history, and Money Pot balances across restarts
 
@@ -72,7 +99,7 @@
 - [ ] Connect real Google, Discord, and Facebook OAuth Client IDs
 - [ ] Wire SMTP / Resend email delivery for Forgot Password 6-digit codes (and disable `devResetCode`)
 
-### 8. Phase 2 — Gemini Free Model (`gemini-2.5-flash`) AI Features
+### 8. Gemini (`gemini-2.5-flash`) AI Features
 - [ ] Plug `@google/genai` into `backend/src/index.ts` (`/api/ai/scan-receipt`) using `GEMINI_API_KEY`
 - [ ] **Receipt Photo Scanner (Vision)**: Extract store, line items, service charge, and suggest splits
 - [ ] **`@AmbagAI` Taglish Chat Parser**: Create expense cards from natural chat messages

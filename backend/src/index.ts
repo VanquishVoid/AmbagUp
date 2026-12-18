@@ -1,4 +1,6 @@
+import "dotenv/config";
 import cors from "cors";
+import dashboard from "./routes/dashboard";
 import dotenv from "dotenv";
 import express from "express";
 import http from "http";
@@ -17,6 +19,7 @@ const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:3000";
 app.use(cors({ origin: FRONTEND_URL }));
 app.use(express.json());
 app.use("/api/auth", authRouter);
+app.get("/api/dashboard", dashboard);
 
 const io = new Server(server, {
   cors: {

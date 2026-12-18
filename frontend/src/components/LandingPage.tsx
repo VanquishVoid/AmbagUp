@@ -322,6 +322,7 @@ export default function LandingPage() {
   useEffect(() => {
     try {
       setUser(JSON.parse(localStorage.getItem("ambagup_user") || "null"));
+      if (new URLSearchParams(location.search).get("login") === "1") setModal("auth");
     } catch { /* No stored session. */ }
   }, []);
 
@@ -337,6 +338,7 @@ export default function LandingPage() {
           <Brand />
           <nav>
             <a href="#split">How it works</a>
+            {user && <a href="/dashboard">Dashboard</a>}
             {user ? <button onClick={() => {
               setUser(null);
               localStorage.removeItem("ambagup_user");
@@ -364,6 +366,7 @@ export default function LandingPage() {
         try {
           localStorage.setItem("ambagup_user", JSON.stringify(account));
           localStorage.setItem("ambagup_token", token);
+          window.location.assign("/dashboard");
         } catch { /* Keep the session in memory. */ }
       }} />}
     </main>

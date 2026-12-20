@@ -154,7 +154,7 @@ export default async function dashboard(req: Request, res: Response) {
         members: roomMembers.get(room.id)?.length ?? 0,
         balance: balance(user.id, entries, roomPayments.get(room.id) ?? []),
         expenses: entries.map(item => ({
-          title: item.title, amount: item.total_amount, date: item.created_at, mine: item.paid_by === user.id,
+          id: item.id, title: item.title, amount: item.total_amount, date: item.created_at, mine: item.paid_by === user.id,
         })),
       };
     }) });

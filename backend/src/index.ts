@@ -7,6 +7,9 @@ import express from "express";
 import http from "http";
 import { Server } from "socket.io";
 import authRouter from "./routes/auth";
+import aiRouter from "./routes/ai";
+import expensesRouter from "./routes/expenses";
+import paymentsRouter from "./routes/payments";
 import { isSupabaseConfigured } from "./lib/supabase";
 
 dotenv.config();
@@ -20,6 +23,9 @@ const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:3000";
 app.use(cors({ origin: FRONTEND_URL }));
 app.use(express.json());
 app.use("/api/auth", google, authRouter);
+app.use("/api/ai", aiRouter);
+app.use("/api/expenses", expensesRouter);
+app.use("/api/payments", paymentsRouter);
 app.get("/api/dashboard", dashboard);
 app.post("/api/groups", createGroup);
 
@@ -68,11 +74,12 @@ const sampleTrips = [
 
 // Health check
 app.get("/api/health", (_req, res) => {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
   res.json({
     status: "ok",
     service: "ambagup-backend",
     supabaseConfigured: isSupabaseConfigured,
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: Boolean(geminiKey && geminiKey !== "your_api_key_here"),
     timestamp: new Date().toISOString(),
   });
 });
@@ -80,29 +87,6 @@ app.get("/api/health", (_req, res) => {
 // List sample trip rooms
 app.get("/api/trips", (_req, res) => {
   res.json({ trips: sampleTrips });
-});
-
-// Phase 2 Gemini Free Model hook: Receipt Scanner placeholder
-app.post("/api/ai/scan-receipt", (_req, res) => {
-  if (!process.env.GEMINI_API_KEY) {
-    res.json({
-      mode: "mock",
-      message: "Gemini API key not configured yet — returning sample parsed receipt.",
-      parsed: {
-        merchant: "Seoul Grill Samgyup",
-        items: [
-          { name: "Unli Pork & Beef x4", price: 2396 },
-          { name: "Soju & Iced Tea Pitcher", price: 604 },
-        ],
-        total: 3000,
-        suggestedPerPerson: 750,
-      },
-    });
-    return;
-  }
-
-  // TODO: Plug in @google/genai (gemini-2.5-flash) here
-  res.status(501).json({ error: "Gemini integration pending implementation." });
 });
 
 // Real-time Messenger-style Group Chat & Live Money Pot sockets

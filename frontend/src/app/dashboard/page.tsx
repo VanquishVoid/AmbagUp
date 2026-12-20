@@ -1,14 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3 } from "lucide-react";
 import Wordmark from "@/components/Wordmark";
+import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
+import GroupAiChatPanel from "@/components/GroupAiChatPanel";
+import RepaymentsPanel from "@/components/RepaymentsPanel";
+import GroupSummaryPanel from "@/components/GroupSummaryPanel";
 import "@/components/landing.css";
 import "./dashboard.css";
 
-type Expense = { title: string; amount: number; date: string; mine?: boolean };
+type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean };
 type Group = { id: string; name: string; biome: string; target_amount?: number; members: number; balance: number | null; expenses: Expense[] };
-type Account = { name: string; groups: Group[] };
+type Account = { name: string; groups: Group[]; roomTools?: boolean };
 
 const sample: Account = { name: "Jules", groups: [
   { id: "cebu", name: "Cebu weekend", biome: "beach", members: 4, balance: -840, expenses: [
@@ -120,7 +124,71 @@ export default function Dashboard() {
   const [filter, setFilter] = useState("All");
   const [group, setGroup] = useState<Group>();
   const [creating, setCreating] = useState(false);
+  const [roomTab, setRoomTab] = useState<"expenses" | "chat" | "repayments" | "summary">("expenses");
+  const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual" }>({ open: false, mode: "scan" });
   const dialog = useRef<HTMLDialogElement>(null);
+
+  async function refreshDashboard(selectedGroupId?: string) {
+    if (demo) return;
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) return;
+    const response = await fetch("/api/dashboard", {
+      headers: { Authorization: "Bearer " + token },
+    });
+    if (response.ok) {
+      const next: Account = await response.json();
+      setAccount(next);
+      if (selectedGroupId) {
+        const updated = next.groups.find(g => g.id === selectedGroupId);
+        if (updated) setGroup(updated);
+      }
+    }
+  }
+
+  async function handleConfirmExpense(payload: ConfirmedExpensePayload) {
+    if (demo) {
+      const nextExpense: Expense = {
+        title: payload.title,
+        amount: payload.totalAmount,
+        date: payload.date,
+        mine: true,
+      };
+      setAccount(prev => {
+        if (!prev) return prev;
+        const groups = prev.groups.map(g =>
+          g.id === payload.roomId ? { ...g, expenses: [nextExpense, ...g.expenses] } : g
+        );
+        const updated = groups.find(g => g.id === payload.roomId);
+        if (updated) setGroup(updated);
+        return { ...prev, groups };
+      });
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) throw new Error("Your session expired. Please sign in again.");
+
+    const response = await fetch("/api/expenses", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + token,
+      },
+      body: JSON.stringify({
+        roomId: payload.roomId,
+        title: payload.title,
+        totalAmount: payload.totalAmount,
+        date: payload.date,
+      }),
+    });
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.success) {
+      throw new Error(data?.error?.message || "Could not save the expense. Please try again.");
+    }
+
+    await refreshDashboard(payload.roomId);
+  }
 
   useEffect(() => {
     setDark(localStorage.getItem("ambagup_theme") === "dark");
@@ -179,7 +247,7 @@ export default function Dashboard() {
     localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
     setHidden(!hidden);
   }}>{hidden ? <EyeOff /> : <Eye />}</button>;
-  const open = (g: Group) => { setGroup(g); dialog.current?.showModal(); };
+  const open = (g: Group) => { setGroup(g); setRoomTab("expenses"); dialog.current?.showModal(); };
   const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
     const Icon = icons[i];
     return <button key={label} aria-current={tab === i ? "page" : undefined} onClick={() => {
@@ -259,7 +327,7 @@ export default function Dashboard() {
       navigate(1);
       open(item);
     }} />}
-    <dialog ref={dialog} aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
+    <dialog ref={dialog} className="group-room-dialog" aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
       {group && <article>
         <div className={"cover " + group.biome}><button aria-label="Close" onClick={() => dialog.current?.close()}><X /></button></div>
         <div className="ledger">
@@ -267,12 +335,80 @@ export default function Dashboard() {
           {!!group.target_amount && <p>Fund goal <b>{display(group.target_amount)}</b></p>}
           <div className="detail"><span>{status(group.balance)} <b>{!!group.balance && display(group.balance)}</b></span>
             <span>Group spend <b>{display(group.expenses.reduce((s, item) => s + item.amount, 0))}</b></span></div>
-          {group.expenses.length ? <>
-            <div className="ledgerHeading">Expenses <span>{group.expenses.length}</span></div>
-            {entries(group.expenses)}
-          </> : <p>No expenses yet.</p>}
+
+          <div className="room-tabs" role="tablist" aria-label="Group Room sections">
+            <button type="button" role="tab" aria-selected={roomTab === "expenses"} onClick={() => setRoomTab("expenses")}>
+              <ReceiptText size={15} />Expenses
+            </button>
+            {account.roomTools !== false && <>
+            <button type="button" role="tab" aria-selected={roomTab === "chat"} onClick={() => setRoomTab("chat")}>
+              <MessageSquareText size={15} />AI Chat
+            </button>
+            <button type="button" role="tab" aria-selected={roomTab === "repayments"} onClick={() => setRoomTab("repayments")}>
+              <ShieldCheck size={15} />Repayments
+            </button>
+            <button type="button" role="tab" aria-selected={roomTab === "summary"} onClick={() => setRoomTab("summary")}>
+              <BarChart3 size={15} />Summary
+            </button>
+            </>}
+          </div>
+
+          {roomTab === "expenses" && (
+            <>
+              <div className="ledger-actions">
+                <button type="button" className="ledger-scan-btn" onClick={() => setScanModal({ open: true, mode: "scan" })}>
+                  <ScanLine />Scan Receipt
+                </button>
+                <button type="button" className="ledger-manual-btn" onClick={() => setScanModal({ open: true, mode: "manual" })}>
+                  <Plus />Add expense
+                </button>
+              </div>
+              {group.expenses.length ? <>
+                <div className="ledgerHeading">Expenses <span>{group.expenses.length}</span></div>
+                {entries(group.expenses)}
+              </> : <p>No expenses yet.</p>}
+            </>
+          )}
+
+          {roomTab === "chat" && (
+            <GroupAiChatPanel
+              roomId={group.id}
+              demo={demo}
+              onConfirmExpense={handleConfirmExpense}
+              onSwitchToManualExpense={() => setScanModal({ open: true, mode: "manual" })}
+            />
+          )}
+
+          {roomTab === "repayments" && (
+            <RepaymentsPanel
+              expenses={group.expenses}
+              roomId={group.id}
+              demo={demo}
+              onRepaymentUpdated={() => refreshDashboard(group.id)}
+            />
+          )}
+
+          {roomTab === "summary" && (
+            <GroupSummaryPanel
+              roomId={group.id}
+              roomName={group.name}
+              demo={demo}
+              demoExpenses={group.expenses}
+            />
+          )}
         </div>
       </article>}
     </dialog>
+    {group && (
+      <ReceiptScanModal
+        isOpen={scanModal.open}
+        initialMode={scanModal.mode}
+        roomId={group.id}
+        roomName={group.name}
+        demo={demo}
+        onClose={() => setScanModal(prev => ({ ...prev, open: false }))}
+        onConfirmExpense={handleConfirmExpense}
+      />
+    )}
   </main>;
 }

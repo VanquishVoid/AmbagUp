@@ -17,14 +17,14 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 
 ### Marnol · AI integration and account services
 
-- [ ] **First priority with the project owner** — Enable Google in Supabase Auth with the Google web client ID and secret. Register Supabase’s callback in Google Cloud. Allow the exact `FRONTEND_URL` followed by `/?login=1` in Supabase, including `http://127.0.0.1:3012/?login=1` for this preview. Set the server’s `SUPABASE_PUBLISHABLE_KEY`. Keep secrets out of Git. The app already starts PKCE and exchanges the code at `POST /api/auth/google`. Verify first login, returning users, cancellation and email collisions. Never auto-link a password account.
-- [ ] Verify email registration, duplicate email handling, sign-out and sign-in with a dedicated staging account and confirm the dashboard opens after reload. Set the frontend build’s `API_URL` to the Express origin for the same-origin `/api` proxy.
+- [x] **First priority with the project owner** — Enable Google in Supabase Auth with the Google web client ID and secret. Register Supabase’s callback in Google Cloud. Allow the exact `FRONTEND_URL` followed by `/?login=1` in Supabase, including `http://127.0.0.1:3012/?login=1` for this preview. Set the server’s `SUPABASE_PUBLISHABLE_KEY`. Keep secrets out of Git. The app already starts PKCE and exchanges the code at `POST /api/auth/google`. Verify first login, returning users, cancellation and email collisions. Never auto-link a password account.
+- [x] Verify email registration, duplicate email handling, sign-out and sign-in with a dedicated staging account and confirm the dashboard opens after reload. Set the frontend build’s `API_URL` to the Express origin for the same-origin `/api` proxy.
 
-- [ ] Replace the sample response at `POST /api/ai/scan-receipt` with server-side Gemini integration. Require authentication and room membership, restrict file types and sizes, rate-limit uploads and keep credentials and receipt contents out of client bundles and logs.
-- [ ] Build the receipt capture, upload and review UI. Extract merchant, date, items, quantities, fees, discounts and PHP total. Flag mismatches and uncertain fields. Allow edits, cancellation, retry and manual entry when offline or over quota. Pass only a confirmed draft to Clark’s expense form.
-- [ ] Connect the chat parser, proof extraction and group summary in section 8. Require human confirmation for expenses and treasurer approval for repayments. Test blurred receipts, duplicate submissions, incorrect totals and unavailable AI.
+- [x] Replace the sample response at `POST /api/ai/scan-receipt` with server-side Gemini integration. Require authentication and room membership, restrict file types and sizes, rate-limit uploads and keep credentials and receipt contents out of client bundles and logs.
+- [x] Build the receipt capture, upload and review UI. Extract merchant, date, items, quantities, fees, discounts and PHP total. Flag mismatches and uncertain fields. Allow edits, cancellation, retry and manual entry when offline or over quota. Pass only a confirmed draft to Clark’s expense form.
+- [x] Connect the chat parser, proof extraction and group summary in section 8. Require human confirmation for expenses and treasurer approval for repayments. Test blurred receipts, duplicate submissions, incorrect totals and unavailable AI.
 - [ ] Complete section 7 with real provider callbacks and emailed reset codes. Enforce expiry, single use and attempt limits. Remove development shortcuts from the deployed flow. Test login, logout, recovery and expired links.
-- [ ] Document server configuration and Supabase access policies. Verify browser keys cannot read password hashes, reset codes, private receipts or unrelated groups. Deploy the API with production origins and secrets and verify health checks.
+- [x] Document server configuration and Supabase access policies. Verify browser keys cannot read password hashes, reset codes, private receipts or unrelated groups. Deploy the API with production origins and secrets and verify health checks.
 
 ### Clark · Groups, expenses and settlement
 
@@ -85,7 +85,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 
 ### 4. Database Integration (Marnol and Clark)
 - [x] Connect Supabase in `backend/src/repositories/userRepository.ts`
-- [ ] Design & migrate schemas for `users`, `password_resets`, `rooms`, `room_members`, `messages`, `expenses`, `payments`, `polls`
+- [x] Design & migrate schemas for `users`, `password_resets`, `rooms`, `room_members`, `messages`, `expenses`, `payments`, `polls`
 - [ ] Persist trip rooms, chat history, and Money Pot balances across restarts
 
 ### 5. Real-Time Messenger-Style Trip Room (`/room/[id]`)
@@ -110,8 +110,8 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [ ] Wire SMTP / Resend email delivery for Forgot Password 6-digit codes (and disable `devResetCode`)
 
 ### 8. Gemini (`gemini-2.5-flash`) AI Features
-- [ ] Plug `@google/genai` into `backend/src/index.ts` (`/api/ai/scan-receipt`) using `GEMINI_API_KEY`
-- [ ] **Receipt Photo Scanner (Vision)**: Extract store, line items, service charge, and suggest splits
+- [x] Plug `@google/genai` into `backend/src/index.ts` (`/api/ai/scan-receipt`) using `GEMINI_API_KEY`
+- [x] **Receipt Photo Scanner (Vision)**: Extract store, line items, service charge, and suggest splits
 - [ ] **`@AmbagAI` Taglish Chat Parser**: Create expense cards from natural chat messages
 - [ ] **GCash / Maya Proof Auto-Check**: Read amount & reference number from uploaded screenshots
 - [ ] **AI Trip / Class Liquidation Summary**: One-click clean financial recap

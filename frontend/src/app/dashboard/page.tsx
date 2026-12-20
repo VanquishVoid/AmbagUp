@@ -9,9 +9,10 @@ import RepaymentsPanel from "@/components/RepaymentsPanel";
 import GroupSummaryPanel from "@/components/GroupSummaryPanel";
 import "@/components/landing.css";
 import "./dashboard.css";
+import "./room.css";
 
 type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean };
-type Group = { id: string; name: string; biome: string; target_amount?: number; members: number; balance: number | null; expenses: Expense[] };
+type Group = { id: string; name: string; biome: string; target_amount?: number; targetAmount?: number; inviteCode?: string; members: number; balance: number | null; expenses: Expense[] };
 type Account = { name: string; groups: Group[]; roomTools?: boolean };
 
 const sample: Account = { name: "Jules", groups: [
@@ -65,17 +66,27 @@ function NewGroup({ demo, close, created }: {
         created({ ...draft, id: crypto.randomUUID(), members: 1, expenses: [], balance: 0 });
         return;
       }
-      const result = await fetch("/api/groups", {
+      const token = localStorage.getItem("ambagup_token");
+      if (!token) return setError("Your session expired. Please sign in again.");
+      const post = (path: string, body: object) => fetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("ambagup_token") },
-        body: JSON.stringify(draft), signal: AbortSignal.timeout(15000),
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
       });
+      // Only a missing route permits a second POST. An interrupted save may have succeeded.
+      let result = await post("/api/rooms", { name: draft.name, biome, targetAmount: draft.target_amount });
+      if (result.status === 404) result = await post("/api/groups", draft);
       const data = await result.json();
-      if (!result.ok || !data.group) {
-        setError(data.error || "Couldn’t create your group.");
+      if (result.status === 404) {
+        setError("This server hasn’t been updated for group creation yet. No group was saved.");
         return;
       }
-      created(data.group);
+      const room = data.room ?? data.group;
+      if (!result.ok || !room?.id) {
+        setError(data.error?.message || (typeof data.error === "string" ? data.error : "Couldn’t create your group."));
+        return;
+      }
+      created(room);
     } catch {
       setError("We couldn’t confirm the save. Check your groups before retrying.");
     } finally {
@@ -153,15 +164,15 @@ export default function Dashboard() {
         date: payload.date,
         mine: true,
       };
-      setAccount(prev => {
-        if (!prev) return prev;
-        const groups = prev.groups.map(g =>
-          g.id === payload.roomId ? { ...g, expenses: [nextExpense, ...g.expenses] } : g
-        );
-        const updated = groups.find(g => g.id === payload.roomId);
-        if (updated) setGroup(updated);
-        return { ...prev, groups };
-      });
+      if (!account || !group || group.id !== payload.roomId) return;
+      const cents = Math.round(payload.totalAmount * 100);
+      const updated = {
+        ...group, expenses: [nextExpense, ...group.expenses],
+        balance: group.balance === null ? null :
+          (Math.round(group.balance * 100) + cents - Math.ceil(cents / group.members)) / 100,
+      };
+      setGroup(updated);
+      setAccount({ ...account, groups: account.groups.map(g => g.id === updated.id ? updated : g) });
       return;
     }
 
@@ -247,7 +258,16 @@ export default function Dashboard() {
     localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
     setHidden(!hidden);
   }}>{hidden ? <EyeOff /> : <Eye />}</button>;
-  const open = (g: Group) => { setGroup(g); setRoomTab("expenses"); dialog.current?.showModal(); };
+  const open = (g: Group) => {
+    setGroup(g);
+    setRoomTab("expenses");
+    dialog.current?.showModal();
+    dialog.current?.scrollTo(0, 0);
+  };
+  const spent = group?.expenses.reduce((sum, e) => sum + Math.round(e.amount * 100), 0) ?? 0;
+  const paid = group?.expenses.reduce((sum, e) => sum + (e.mine ? Math.round(e.amount * 100) : 0), 0) ?? 0;
+  const cebu = demo && group?.id === "cebu";
+  const goal = group?.targetAmount ?? group?.target_amount ?? 0;
   const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
     const Icon = icons[i];
     return <button key={label} aria-current={tab === i ? "page" : undefined} onClick={() => {
@@ -327,14 +347,27 @@ export default function Dashboard() {
       navigate(1);
       open(item);
     }} />}
-    <dialog ref={dialog} className="group-room-dialog" aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
+    <dialog ref={dialog} className="group-room-dialog ledgerRoom" aria-labelledby="group-title" onClose={() => setGroup(undefined)}>
       {group && <article>
-        <div className={"cover " + group.biome}><button aria-label="Close" onClick={() => dialog.current?.close()}><X /></button></div>
-        <div className="ledger">
-          <small>{group.members} {group.members === 1 ? "member" : "members"} {demo && " / Sample group"}</small><h2 id="group-title">{group.name}</h2>
-          {!!group.target_amount && <p>Fund goal <b>{display(group.target_amount)}</b></p>}
-          <div className="detail"><span>{status(group.balance)} <b>{!!group.balance && display(group.balance)}</b></span>
-            <span>Group spend <b>{display(group.expenses.reduce((s, item) => s + item.amount, 0))}</b></span></div>
+        <div className="roomBar">
+          <button aria-label="Back to dashboard" onClick={() => dialog.current?.close()}><ArrowRight /> Dashboard</button>
+          <Wordmark />{privacy}
+        </div>
+        <div className="roomBody">
+          <div className="roomHero">
+            <div>
+              <small>{demo ? "Sample group" : "Group room"} &nbsp; / &nbsp; {group.members} {group.members === 1 ? "member" : "members"}</small>
+              <h2 id="group-title">{group.name}</h2>
+              <div className="roomTotals">
+                <div>Group spend<b>{display(spent / 100)}</b></div>
+                <div className="roomTape">{status(group.balance)}<b>{group.balance === null ? "—" : display(group.balance)}</b></div>
+              </div>
+            </div>
+            <div className="roomPhoto" aria-hidden="true">
+              <div className={"cover " + group.biome} />
+              <span>{cebu ? "CEBU • PH" : group.biome === "foodtrip" ? "FOOD" : group.biome === "class" ? "CLASS" : "TRIP"}</span>
+            </div>
+          </div>
 
           <div className="room-tabs" role="tablist" aria-label="Group Room sections">
             <button type="button" role="tab" aria-selected={roomTab === "expenses"} onClick={() => setRoomTab("expenses")}>
@@ -354,7 +387,26 @@ export default function Dashboard() {
           </div>
 
           {roomTab === "expenses" && (
-            <>
+            <div className="roomColumns">
+              <section className="roomReceipt">
+                <div className="receiptHead"><h3>Expense ledger</h3><small>PHP / {String(group.expenses.length).padStart(2, "0")} ITEMS</small></div>
+                {group.expenses.length ? group.expenses.map((expense, i) =>
+                  <div className="roomLine" key={expense.id ?? i}>
+                    <small>{String(i + 1).padStart(2, "0")}</small>
+                    <div>{expense.title}<small>{expense.mine ? "You paid · " : ""}{new Date(expense.date).toLocaleDateString("en-PH",{day:"numeric",month:"short",year:"numeric"})}</small></div>
+                    <b>{display(expense.amount)}</b>
+                  </div>) : <div className="roomEmpty"><ReceiptText />No expenses yet. Add your first bill below.</div>}
+                <div className="receiptFoot"><div className="dash-barcode" aria-hidden="true" /><div>Total<b>{display(spent / 100)}</b></div></div>
+              </section>
+              <aside className="roomAside">
+                <h3>Your breakdown</h3>
+                <div>You paid <b>{display(paid / 100)}</b></div>
+                {demo && group.balance !== null && <div>Your share <b>{display((paid - Math.round(group.balance * 100)) / 100)}</b></div>}
+                {goal > 0 && <div>Fund goal <b>{display(goal)}</b></div>}
+                {group.inviteCode && <div>Invite code <b>{hidden ? "••••••" : group.inviteCode}</b></div>}
+                {cebu && <div className="roomMembers">
+                  {["Jules (you)", "Mika", "Bea", "Kai"].map(person => <span key={person}><i>{person[0]}</i>{person}</span>)}
+                </div>}
               <div className="ledger-actions">
                 <button type="button" className="ledger-scan-btn" onClick={() => setScanModal({ open: true, mode: "scan" })}>
                   <ScanLine />Scan Receipt
@@ -363,11 +415,9 @@ export default function Dashboard() {
                   <Plus />Add expense
                 </button>
               </div>
-              {group.expenses.length ? <>
-                <div className="ledgerHeading">Expenses <span>{group.expenses.length}</span></div>
-                {entries(group.expenses)}
-              </> : <p>No expenses yet.</p>}
-            </>
+              {account.roomTools !== false && <button className="roomSettle" onClick={() => setRoomTab("repayments")}>Settle up <ArrowRight /></button>}
+              </aside>
+            </div>
           )}
 
           {roomTab === "chat" && (

@@ -1,0 +1,97 @@
+.dash dialog.group-room-dialog.ledgerRoom {
+  inset:0; width:100%; height:100dvh; max-width:none; max-height:none;
+  padding:0; margin:0; border:none; border-radius:0; background:var(--bg);
+}
+.ledgerRoom .roomBar {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  background:#10110e; color:white; padding:17px max(5%,calc((100% - 1100px)/2));
+}
+.dash .roomBar button { margin:0; background:transparent; color:white; border-radius:24px; font-size:15px }
+.dash .roomBar button:hover { background:#ffffff22 }
+.roomBar button:first-child svg { transform:rotate(180deg) }
+.dash .roomBar .privacy { position:static; margin-left:auto }
+.dash .roomBar .wordmark { position:absolute; left:50%; transform:translateX(-50%) }
+.roomBody { width:min(90%,1100px); margin:auto; padding:44px 0 max(60px,env(safe-area-inset-bottom)) }
+.roomHero,.roomTotals,.roomColumns,.roomLine,.receiptHead,.receiptFoot,.roomMembers,.roomMembers span {
+  display:flex; align-items:center; gap:16px;
+}
+.roomHero,.receiptHead,.receiptFoot { justify-content:space-between }
+.roomHero { padding:0 4% 30px 0 }
+.roomHero>div:first-child { min-width:0 }
+.dash .roomHero small,.dash .roomReceipt small { font:700 12px/1.35 monospace; letter-spacing:.04em; text-transform:uppercase }
+.dash .roomHero h2 { font-size:clamp(50px,7.6vw,106px); margin:10px 0 20px; line-height:1.08 }
+.roomTotals { font-size:15px; gap:32px; font-weight:800; flex-wrap:wrap }
+.roomTotals b,.receiptFoot b { display:block; font-size:clamp(24px,3vw,40px); letter-spacing:-.06em; text-align:left; line-height:1.15; overflow-wrap:anywhere }
+.roomTape,.receiptFoot>div:last-child {
+  background:var(--lime); color:#111; padding:10px 22px; transform:rotate(-3deg);
+  clip-path:polygon(0 0,100% 0,98% 12%,100% 26%,98% 43%,100% 56%,98% 67%,100% 82%,98% 100%,0 100%,2% 83%,0 66%,2% 51%,0 37%,2% 20%);
+}
+.roomPhoto { width:31%; position:relative; flex:none; background:#fff; padding:10px 10px 26px; transform:rotate(5deg); box-shadow:0 8px 24px #0002,0 2px 4px #0002 }
+.dash .ledgerRoom .roomPhoto .cover { aspect-ratio:1.64; padding:0; background-repeat:no-repeat }
+.roomPhoto:before { content:""; position:absolute; width:42%; height:16%; top:-5%; left:28%; background:#ddcfabcf; transform:rotate(-10deg); box-shadow:0 1px 3px #0001 }
+.roomPhoto span { position:absolute; padding:2px 9px; bottom:0; right:-9%; color:#c84323; font:400 clamp(16px,2.3vw,34px) Anton; border:3px double; background:#fff5dbed; transform:rotate(-16deg); letter-spacing:.03em }
+.dash .ledgerRoom .room-tabs { margin:0; border-block:2px solid var(--ink); padding:11px 0 }
+.dash .ledgerRoom .room-tabs button { font-size:15px; padding:11px 18px; border-color:transparent }
+.roomColumns { margin-top:34px; align-items:flex-start; gap:6% }
+.roomReceipt {
+  width:60%; flex:none; padding:32px 4%; color:#151410; background:linear-gradient(112deg,#faf7ea,#fffef8 40%,#f5f0df 85%,#fffdf5);
+  filter:drop-shadow(0 6px 5px #0002); position:relative; box-shadow:0 1px 4px #0001;
+}
+.roomReceipt:before,.roomReceipt:after { content:""; position:absolute; inset:-6px 0 auto; background:inherit; height:7px; clip-path:none; mask:conic-gradient(from 135deg at top,#000 90deg,transparent 0) 0 0/14px 7px repeat-x }
+.roomReceipt:after { top:auto; bottom:-6px; mask:conic-gradient(from -45deg at bottom,#000 90deg,transparent 0) 0 0/14px 7px repeat-x }
+.ledgerRoom h3 { font:400 clamp(25px,2.6vw,38px)/1.14 Anton; text-transform:uppercase; letter-spacing:-.015em }
+.receiptHead { padding-bottom:17px; border-bottom:2px solid }
+.dash .roomReceipt small { color:#645f53; font-size:11px }
+.roomLine { padding:14px 0; border-bottom:1px dashed #17171755; font-weight:800; font-size:18px }
+.roomLine>div { flex:1; overflow-wrap:anywhere }
+.roomLine b { font-size:20px }
+.roomLine small { margin-top:3px }
+.receiptFoot { padding-top:24px; font-weight:800 }
+.dash .receiptFoot .dash-barcode { width:34%; height:42px }
+.receiptFoot b { font-size:clamp(24px,2.3vw,36px) }
+.roomEmpty { padding:32px 0; font-size:16px }
+.roomEmpty svg { margin-bottom:10px }
+.roomAside { flex:1; min-width:0 }
+.roomAside h3 { padding-bottom:14px }
+.roomAside>div:not(.ledger-actions,.roomMembers) { display:flex; justify-content:space-between; gap:8px; padding:13px 0; border-top:1px solid var(--line); align-items:center }
+.roomAside b { font-size:23px; overflow-wrap:anywhere }
+.roomMembers { flex-wrap:wrap; gap:10px; padding:14px 0; border-top:1px solid var(--line) }
+.roomMembers span { width:46%; gap:6px; font-size:14px }
+.roomMembers i { background:#d2c3fd; color:#111; font:800 14px/32px DM; width:32px; text-align:center; border-radius:50% }
+.roomMembers span:nth-child(even) i { background:#ffe0ad }
+.dash .roomAside .ledger-actions { flex-direction:column-reverse; gap:9px }
+.dash .roomAside button { margin:0; padding:14px 10px; width:100%; font-weight:800; border-radius:28px; justify-content:center; font-size:15px }
+.dash .roomAside .ledger-manual-btn { background:var(--lime); color:#111; border:none }
+.dash .roomAside .ledger-scan-btn { background:var(--ink); color:var(--bg) }
+.dash .roomAside button:hover { transform:translateY(-2px) }
+.dash .roomAside .roomSettle { background:transparent; color:var(--ink); border:1px solid var(--line); margin-top:9px }
+@media(max-width:740px) {
+  .dash .roomBar { padding:10px 4% }
+  .dash .roomBar .wordmark { position:static; transform:none; font-size:21px; margin-left:auto }
+  .dash .roomBar .privacy { margin:0 }
+  .dash .roomBar button { font-size:13px; padding:9px 5px }
+  .roomBody { padding-top:28px }
+  .roomHero { position:relative; padding:0 0 19px; display:block }
+  .dash .roomHero h2 { font-size:clamp(39px,11vw,62px); width:61%; min-height:18vw; margin-bottom:12px }
+  .roomPhoto { position:absolute; width:34%; top:22px; right:3%; padding:5px 5px 13px }
+  .dash .ledgerRoom .roomPhoto .cover { aspect-ratio:1.24 }
+  .dash .roomHero small { font-size:10px }
+  .roomTotals { gap:15px; font-size:13px }
+  .roomTape { padding:7px 14px }
+  .dash .ledgerRoom .room-tabs { display:grid; grid-template-columns:repeat(auto-fit,minmax(23%,1fr)); gap:1px; padding:7px 0 }
+  .dash .ledgerRoom .room-tabs button { flex-direction:column; border-radius:12px; font-size:clamp(10px,2.8vw,14px); padding:7px 0; gap:4px }
+  .roomColumns { display:block; margin-top:23px }
+  .roomReceipt { width:100%; padding:22px 6% }
+  .roomLine { font-size:15px; gap:10px; padding:11px 0 }
+  .roomLine b { font-size:16px }
+  .dash .roomReceipt small { font-size:10px }
+  .receiptFoot { padding-top:14px; font-size:12px }
+  .receiptFoot>div:last-child { padding:6px 14px }
+  .roomAside { margin-top:32px; padding-bottom:80px }
+  .dash .roomAside .ledger-actions { position:fixed; z-index:2; inset:auto 0 0; flex-direction:row; flex-wrap:nowrap; background:var(--bg); padding:12px 4% calc(12px + env(safe-area-inset-bottom)); border-top:1px solid var(--line) }
+  .dash .roomAside .ledger-actions button { font-size:13px; padding:13px 4px; gap:5px }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .roomReceipt { animation:tearIn .4s ease-out }
+  @keyframes tearIn { from { opacity:0; transform:translateY(-12px) rotate(-1.5deg) } }
+}

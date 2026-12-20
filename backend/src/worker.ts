@@ -1550,6 +1550,100 @@ Return JSON with intent (expense/payment/debt/unknown), payerName (use "${user.n
     return json({ success: true, data: computed, meta: { source: "supabase_verified", role: access.role ?? "member" } });
   }
 
+  if (method === "POST" && path === "/api/ai/chat-assistant") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.", { canRetry: true, canUseManualEntry: true });
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+    const skipSaveUserMessage = body.skipSaveUserMessage === true;
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!rawMessage || rawMessage.length > 1000) return apiError(400, "INVALID_MESSAGE", "Enter a message between 1 and 1,000 characters.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const [roomRes, memRes, expRes, payRes, recentRes] = await Promise.all([
+      sbRest<Array<{ id: string; name: string }>>(cfg, `rooms?select=id,name&id=eq.${encodeURIComponent(roomId)}&limit=1`),
+      sbRest<Array<{ user_id: string; role: string }>>(cfg, `room_members?select=user_id,role&room_id=eq.${encodeURIComponent(roomId)}`),
+      sbRest<Array<{ id: string; title: string; total_amount: number; paid_by: string | null; splits: unknown; created_at: string; expense_date: string | null; category: string | null; confirmed_by: string | null; confirmed_at: string | null }>>(cfg, `expenses?select=id,title,total_amount,paid_by,splits,created_at,expense_date,category,confirmed_by,confirmed_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`),
+      sbRest<Array<{ id: string; expense_id: string | null; user_id: string | null; amount: number; status: string; created_at: string }>>(cfg, `payments?select=id,expense_id,user_id,amount,status,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`),
+      sbRest<Array<{ sender_name: string; text: string }>>(cfg, `messages?select=sender_name,text&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc&limit=12`),
+    ]);
+    const room = roomRes.ok ? roomRes.data?.[0] : null;
+    if (!room) return apiError(404, "ROOM_NOT_FOUND", "Group not found.");
+
+    const uids = Array.from(new Set([...(memRes.data ?? []).map((m) => m.user_id), ...(expRes.data ?? []).map((e) => e.paid_by).filter((v): v is string => Boolean(v))]));
+    let names = new Map<string, string>();
+    if (uids.length > 0) {
+      const inF = `in.(${uids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
+      const uRes = await sbRest<Array<{ id: string; name: string }>>(cfg, `users?select=id,name&id=${encodeURIComponent(inF)}`);
+      if (uRes.ok && uRes.data) names = new Map(uRes.data.map((u) => [u.id, u.name]));
+    }
+    const roleMap = new Map((memRes.data ?? []).map((m) => [m.user_id, m.role || "member"]));
+    const computed = computeGroupFinancialSummary({
+      roomId: room.id,
+      roomName: room.name,
+      members: uids.map((uid) => ({ userId: uid, name: names.get(uid) || "Member", role: roleMap.get(uid) || "member" })),
+      expenses: (expRes.data ?? []).map((e) => ({ ...e, total_amount: Number(e.total_amount) })),
+      payments: (payRes.data ?? []).map((p) => ({ ...p, amount: Number(p.amount) })),
+    });
+
+    let userMessage: Record<string, unknown> | null = null;
+    if (!skipSaveUserMessage) {
+      const insU = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+        cfg,
+        "messages?select=id,room_id,sender_id,sender_name,text,type,created_at",
+        { method: "POST", prefer: "return=representation", body: { room_id: roomId, sender_id: user.id, sender_name: user.name, text: rawMessage, type: "chat", metadata: {} } }
+      );
+      const uRow = insU.ok ? insU.data?.[0] : null;
+      if (uRow) userMessage = { id: uRow.id, roomId: uRow.room_id, senderId: uRow.sender_id, senderName: uRow.sender_name, text: uRow.text, type: uRow.type, createdAt: uRow.created_at, mine: true };
+    }
+
+    const recentText = [...(recentRes.data ?? [])].reverse().map((m) => `${m.sender_name}: ${m.text}`).join("\n");
+    const assistantSchema = {
+      type: "OBJECT",
+      properties: {
+        reply: { type: "STRING" },
+        containsExpense: { type: "BOOLEAN" },
+        expense: { ...CHAT_SCHEMA, nullable: true },
+      },
+      required: ["reply", "containsExpense"],
+    };
+    const prompt = `You are AmbagAI, the smart, friendly AI assistant inside AmbagUp group chat (English/Tagalog/Taglish). Today is ${new Date().toISOString().slice(0, 10)}. Sender: "${user.name}".
+VERIFIED SUPABASE LEDGER: ${JSON.stringify({ group: computed.roomName, overview: computed.overview, members: computed.members, recentExpenses: computed.recentExpenses.slice(0, 10) })}
+RECENT CHAT:
+${recentText || "(none)"}
+MESSAGE: """${rawMessage}"""
+Rules: Answer concisely (2-4 sentences) using ONLY exact ledger numbers (format PHP with ₱). Understand Taglish shorthand (1.5k=1500, 5h=500, nagbayad ako=sender paid). Set containsExpense=true ONLY when reporting a new expense/payment/debt to record, and remind user to review & confirm below. Plain text in reply.`;
+
+    try {
+      const { text, model } = await callGemini(env, [{ text: prompt }], { schema: assistantSchema, jsonMode: true });
+      const parsed = parseJsonSafe(text) as { reply?: unknown; containsExpense?: boolean; expense?: unknown };
+      const reply = typeof parsed?.reply === "string" && parsed.reply.trim() ? parsed.reply.trim().slice(0, 1500) : "";
+      if (!reply) return apiError(502, "INVALID_AI_RESPONSE", "AmbagAI returned an empty reply.", { canRetry: true, canUseManualEntry: true });
+      const expenseDraft = parsed.containsExpense && parsed.expense && typeof parsed.expense === "object"
+        ? validateParsedChatResponse(parsed.expense, user.name)
+        : null;
+
+      let aiMessage: Record<string, unknown> | null = null;
+      const insA = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+        cfg,
+        "messages?select=id,room_id,sender_id,sender_name,text,type,created_at",
+        { method: "POST", prefer: "return=representation", body: { room_id: roomId, sender_id: null, sender_name: "AmbagAI", text: reply, type: "ai", metadata: { model, containsExpense: Boolean(expenseDraft) } } }
+      );
+      const aRow = insA.ok ? insA.data?.[0] : null;
+      if (aRow) aiMessage = { id: aRow.id, roomId: aRow.room_id, senderId: null, senderName: "AmbagAI", text: aRow.text, type: "ai", createdAt: aRow.created_at, mine: false };
+
+      return json({ success: true, userMessage, aiMessage, reply, containsExpense: Boolean(expenseDraft), expenseDraft, meta: { model, source: "supabase_verified", requiresReview: Boolean(expenseDraft) } });
+    } catch (e: unknown) {
+      if (typeof e === "object" && e !== null && "status" in e && "code" in e && "message" in e) {
+        const err = e as { status: number; code: string; message: string };
+        return apiError(err.status, err.code, err.message, { canRetry: true, canUseManualEntry: true });
+      }
+      return apiError(502, "INVALID_AI_RESPONSE", "AmbagAI could not respond right now.", { canRetry: true, canUseManualEntry: true });
+    }
+  }
+
   return json({ error: "API route not found." }, 404);
 }
 

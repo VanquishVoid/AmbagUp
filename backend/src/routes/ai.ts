@@ -15,6 +15,7 @@ import {
   validateReceiptImage,
 } from "../middleware/receiptUpload";
 import {
+  askGroupAssistantWithGemini,
   computeGroupFinancialSummary,
   enrichGroupSummaryWithGemini,
   extractPaymentProofWithGemini,
@@ -543,6 +544,186 @@ export function createAiRouter(deps: AiRouterDeps = {}): Router {
           role: access.role ?? "member",
         },
       });
+    }
+  );
+
+  // -------------------------------------------------------------------------
+  // POST /api/ai/chat-assistant — Conversational @AmbagAI grounded in verified Supabase ledger
+  // -------------------------------------------------------------------------
+  router.post(
+    "/chat-assistant",
+    authMiddleware,
+    rateLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      res.set("Cache-Control", "private, no-store");
+      const user = req.authUser;
+      if (!user) {
+        sendApiError(res, 401, "UNAUTHORIZED", "Authentication required. Please sign in.");
+        return;
+      }
+
+      const roomId = typeof req.body?.roomId === "string" ? req.body.roomId.trim() : "";
+      const rawMessage = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+      const skipSaveUserMessage = req.body?.skipSaveUserMessage === true;
+
+      if (!roomId) {
+        sendApiError(res, 400, "MISSING_ROOM_ID", "A valid roomId is required.");
+        return;
+      }
+      if (!rawMessage || rawMessage.length > 1000) {
+        sendApiError(
+          res,
+          400,
+          "INVALID_MESSAGE",
+          "Please enter a message between 1 and 1,000 characters."
+        );
+        return;
+      }
+
+      const access = await roomAccessChecker(user.id, roomId);
+      if (!access.allowed) {
+        sendApiError(
+          res,
+          access.reason === "db_unavailable" ? 503 : 403,
+          access.reason === "db_unavailable" ? "ROOM_CHECK_UNAVAILABLE" : "FORBIDDEN_ROOM_ACCESS",
+          access.reason === "db_unavailable"
+            ? "Could not verify room permissions right now."
+            : "You do not have permission to use AmbagAI in this group."
+        );
+        return;
+      }
+
+      const dbInput = await summaryLoader(roomId);
+      if (!dbInput) {
+        sendApiError(
+          res,
+          503,
+          "SUMMARY_LOAD_FAILED",
+          "Could not load verified group data for AmbagAI."
+        );
+        return;
+      }
+
+      const summary = computeGroupFinancialSummary(dbInput);
+      const db = supabaseAdmin;
+
+      // Load recent chat context & optionally persist user message
+      let recentMessages: Array<{ senderName: string; text: string; type?: string }> = [];
+      let savedUserMsg: Record<string, unknown> | null = null;
+
+      if (db) {
+        const { data: recent } = await db
+          .from("messages")
+          .select("sender_name, text, type")
+          .eq("room_id", roomId)
+          .order("created_at", { ascending: false })
+          .limit(12);
+        if (recent) {
+          recentMessages = [...recent].reverse().map((m) => ({
+            senderName: String(m.sender_name || "Member"),
+            text: String(m.text || ""),
+            type: String(m.type || "chat"),
+          }));
+        }
+
+        if (!skipSaveUserMessage) {
+          const { data: insUser } = await db
+            .from("messages")
+            .insert({
+              room_id: roomId,
+              sender_id: user.id,
+              sender_name: user.name,
+              text: rawMessage,
+              type: "chat",
+              metadata: {},
+            })
+            .select("id, room_id, sender_id, sender_name, text, type, created_at")
+            .single();
+          if (insUser) {
+            savedUserMsg = {
+              id: String(insUser.id),
+              roomId: String(insUser.room_id),
+              senderId: insUser.sender_id ? String(insUser.sender_id) : null,
+              senderName: String(insUser.sender_name || user.name),
+              text: String(insUser.text),
+              type: String(insUser.type || "chat"),
+              createdAt: String(insUser.created_at),
+              mine: true,
+            };
+          }
+        }
+      }
+
+      try {
+        const assistant = await askGroupAssistantWithGemini({
+          roomId,
+          message: rawMessage,
+          senderName: user.name,
+          summary,
+          recentMessages,
+          invoker: deps.chatInvoker,
+        });
+
+        let savedAiMsg: Record<string, unknown> | null = null;
+        if (db) {
+          const { data: insAi } = await db
+            .from("messages")
+            .insert({
+              room_id: roomId,
+              sender_id: null,
+              sender_name: "AmbagAI",
+              text: assistant.reply,
+              type: "ai",
+              metadata: {
+                model: assistant.model,
+                containsExpense: assistant.containsExpense,
+              },
+            })
+            .select("id, room_id, sender_id, sender_name, text, type, created_at")
+            .single();
+          if (insAi) {
+            savedAiMsg = {
+              id: String(insAi.id),
+              roomId: String(insAi.room_id),
+              senderId: null,
+              senderName: "AmbagAI",
+              text: String(insAi.text),
+              type: "ai",
+              createdAt: String(insAi.created_at),
+              mine: false,
+            };
+          }
+        }
+
+        res.status(200).json({
+          success: true,
+          userMessage: savedUserMsg,
+          aiMessage: savedAiMsg,
+          reply: assistant.reply,
+          containsExpense: assistant.containsExpense,
+          expenseDraft: assistant.expenseDraft,
+          meta: {
+            model: assistant.model,
+            source: "supabase_verified",
+            requiresReview: assistant.containsExpense,
+          },
+        });
+      } catch (err) {
+        if (err instanceof GeminiServiceError) {
+          sendApiError(res, err.status, err.code, err.message, {
+            canRetry: true,
+            canUseManualEntry: true,
+          });
+          return;
+        }
+        sendApiError(
+          res,
+          502,
+          "INVALID_AI_RESPONSE",
+          "AmbagAI could not respond right now. Please try again or enter expenses manually.",
+          { canRetry: true, canUseManualEntry: true }
+        );
+      }
     }
   );
 

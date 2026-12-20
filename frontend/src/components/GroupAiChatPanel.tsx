@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
   Check,
   Loader2,
   MessageSquareText,
@@ -49,10 +50,10 @@ interface GroupAiChatPanelProps {
 }
 
 const EXAMPLES = [
-  "I paid 500 pesos for our lunch.",
-  "John paid 250 for transportation.",
-  "We spent 1,200 pesos for groceries.",
-  "Mary owes me 150 pesos.",
+  "@AmbagAI Who owes what right now?",
+  "@AmbagAI Magkano na total gastos natin?",
+  "@AmbagAI I paid 500 pesos for lunch",
+  "@AmbagAI Split 1,250 equally for 5 people",
 ];
 
 const DEMO_MESSAGES: ChatMessage[] = [
@@ -76,6 +77,16 @@ const DEMO_MESSAGES: ChatMessage[] = [
     createdAt: new Date(Date.now() - 1800_000).toISOString(),
     mine: true,
   },
+  {
+    id: "demo-msg-ai",
+    roomId: "demo",
+    senderId: null,
+    senderName: "AmbagAI",
+    text: "Hi! Mention @AmbagAI or click Ask AI to ask about your group's real balances, total spend, Taglish expense logging, or split calculations.",
+    type: "ai",
+    createdAt: new Date(Date.now() - 1200_000).toISOString(),
+    mine: false,
+  },
 ];
 
 export default function GroupAiChatPanel({
@@ -88,6 +99,7 @@ export default function GroupAiChatPanel({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingChat, setLoadingChat] = useState(true);
   const [sending, setSending] = useState(false);
+  const [aiThinking, setAiThinking] = useState(false);
   const [chatError, setChatError] = useState("");
   const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
 
@@ -106,6 +118,16 @@ export default function GroupAiChatPanel({
   const [category, setCategory] = useState("");
 
   const feedEndRef = useRef<HTMLDivElement>(null);
+
+  function loadDraftIntoForm(d: ParsedChatDraft) {
+    setDraft(d);
+    setDescription(d.description ?? "");
+    setPayerName(d.payerName ?? "");
+    setAmount(d.amount !== null ? String(d.amount) : "");
+    setCurrency(d.currency ?? "PHP");
+    setDate(d.date ?? new Date().toISOString().slice(0, 10));
+    setCategory(d.category ?? "");
+  }
 
   useEffect(() => {
     let active = true;
@@ -156,13 +178,93 @@ export default function GroupAiChatPanel({
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [messages.length]);
+  }, [messages.length, aiThinking]);
+
+  async function handleAskAi(overrideText?: string, skipSaveUserMessage = false) {
+    if (aiThinking || sending) return;
+    const trimmed = (overrideText ?? message).trim();
+    if (!trimmed) {
+      setError("Type a question or expense for AmbagAI first (e.g. 'Who owes what right now?').");
+      return;
+    }
+
+    setError("");
+    setChatError("");
+    setSuccessMsg("");
+
+    if (demo) {
+      const nowIso = new Date().toISOString();
+      if (!skipSaveUserMessage) {
+        setMessages((prev) => [
+          ...prev,
+          { id: "demo-u-" + Date.now(), roomId, senderId: "demo-me", senderName: "You", text: trimmed, type: "chat", createdAt: nowIso, mine: true },
+          { id: "demo-a-" + (Date.now() + 1), roomId, senderId: null, senderName: "AmbagAI", text: "Sign in to a real group room to ask Gemini AI about your live Supabase balances, expenses, and Taglish expense logging!", type: "ai", createdAt: nowIso, mine: false },
+        ]);
+        setMessage("");
+      }
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) {
+      setError("Your session expired. Please sign in again.");
+      return;
+    }
+
+    setAiThinking(true);
+    try {
+      const res = await fetch("/api/ai/chat-assistant", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({ roomId, message: trimmed, skipSaveUserMessage }),
+      });
+
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success) {
+        setError(
+          body?.error?.message ||
+            "AmbagAI is temporarily unavailable. You can still chat normally or enter expenses manually."
+        );
+        return;
+      }
+
+      setMessages((prev) => {
+        const next = [...prev];
+        if (body.userMessage && !next.some((m) => m.id === body.userMessage.id)) {
+          next.push(body.userMessage);
+        }
+        if (body.aiMessage && !next.some((m) => m.id === body.aiMessage.id)) {
+          next.push(body.aiMessage);
+        }
+        return next;
+      });
+
+      if (!skipSaveUserMessage) setMessage("");
+
+      if (body.containsExpense && body.expenseDraft) {
+        loadDraftIntoForm(body.expenseDraft);
+      }
+    } catch {
+      setError("Network error while reaching AmbagAI. You can continue chatting or enter expenses manually.");
+    } finally {
+      setAiThinking(false);
+    }
+  }
 
   async function handleSendChat(e?: React.FormEvent) {
     e?.preventDefault();
-    if (sending) return;
+    if (sending || aiThinking) return;
     const trimmed = message.trim();
     if (!trimmed) return;
+
+    // Mentioning @AmbagAI or @ai automatically invokes the conversational Gemini AI assistant!
+    if (/^@(?:ambagai|ai)\b/i.test(trimmed)) {
+      await handleAskAi(trimmed, false);
+      return;
+    }
 
     setChatError("");
     setError("");
@@ -280,14 +382,7 @@ export default function GroupAiChatPanel({
         return;
       }
 
-      const d: ParsedChatDraft = body.data;
-      setDraft(d);
-      setDescription(d.description ?? "");
-      setPayerName(d.payerName ?? "");
-      setAmount(d.amount !== null ? String(d.amount) : "");
-      setCurrency(d.currency ?? "PHP");
-      setDate(d.date ?? new Date().toISOString().slice(0, 10));
-      setCategory(d.category ?? "");
+      loadDraftIntoForm(body.data);
     } catch {
       setError("Network error while reaching AI Chat Parser. You can continue with manual expense entry.");
     } finally {
@@ -340,8 +435,9 @@ export default function GroupAiChatPanel({
           <div className="rscan-alert-head">
             <MessageSquareText size={17} />
             <span>{roomName ? `${roomName} Chat` : "Group Chat"}</span>
+            <span className="gchat-ai-pill"><Sparkles size={11} /> @AmbagAI</span>
           </div>
-          <small>{messages.length} {messages.length === 1 ? "message" : "messages"}</small>
+          <small>Type @AmbagAI or click Ask AI</small>
         </div>
 
         <div className="gchat-feed" role="log" aria-live="polite" aria-label="Group chat messages">
@@ -351,45 +447,63 @@ export default function GroupAiChatPanel({
             </div>
           ) : messages.length === 0 ? (
             <div className="gchat-empty">
-              No messages in this group yet. Say hi or share an expense update below!
+              No messages yet. Chat with your group or ask <strong>@AmbagAI</strong> about balances, splits, or expenses!
             </div>
           ) : (
-            messages.map((msg) => (
-              <div key={msg.id} className={`gchat-msg ${msg.mine ? "mine" : ""}`}>
-                <div className="gchat-meta">
-                  <strong>{msg.mine ? "You" : msg.senderName}</strong>
-                  <span>
-                    {new Date(msg.createdAt).toLocaleTimeString("en-PH", {
-                      hour: "numeric",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                </div>
-                <div className="gchat-bubble">{msg.text}</div>
-                <div className="gchat-msg-actions">
-                  <button
-                    type="button"
-                    className="gchat-mini-btn"
-                    disabled={parsing}
-                    onClick={() => handleParse(msg.text)}
-                    title="Extract expense details with Gemini AI"
-                  >
-                    <Sparkles size={12} /> Parse expense
-                  </button>
-                  {msg.mine && (
-                    <button
-                      type="button"
-                      className="gchat-mini-btn danger"
-                      disabled={deletingMsgId === msg.id}
-                      onClick={() => handleDeleteMessage(msg.id)}
-                      title="Delete message"
-                    >
-                      <Trash2 size={12} />
-                    </button>
+            messages.map((msg) => {
+              const isAi = msg.type === "ai" || msg.senderName === "AmbagAI";
+              return (
+                <div key={msg.id} className={`gchat-msg ${msg.mine ? "mine" : ""} ${isAi ? "ai" : ""}`}>
+                  <div className="gchat-meta">
+                    {isAi && <Bot size={13} />}
+                    <strong>{msg.mine ? "You" : msg.senderName}</strong>
+                    {isAi && <span className="gchat-verified-tag">Gemini · Verified ledger</span>}
+                    <span>
+                      {new Date(msg.createdAt).toLocaleTimeString("en-PH", {
+                        hour: "numeric",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+                  <div className="gchat-bubble">{msg.text}</div>
+                  {!isAi && (
+                    <div className="gchat-msg-actions">
+                      <button
+                        type="button"
+                        className="gchat-mini-btn"
+                        disabled={parsing || aiThinking}
+                        onClick={() => handleParse(msg.text)}
+                        title="Extract expense details with Gemini AI"
+                      >
+                        <Sparkles size={12} /> Extract expense
+                      </button>
+                      {msg.mine && (
+                        <button
+                          type="button"
+                          className="gchat-mini-btn danger"
+                          disabled={deletingMsgId === msg.id}
+                          onClick={() => handleDeleteMessage(msg.id)}
+                          title="Delete message"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
+              );
+            })
+          )}
+          {aiThinking && (
+            <div className="gchat-msg ai">
+              <div className="gchat-meta">
+                <Bot size={13} />
+                <strong>AmbagAI</strong>
               </div>
-            ))
+              <div className="gchat-bubble gchat-thinking">
+                <Loader2 size={14} className="rscan-spin" /> Reading verified group ledger &amp; thinking…
+              </div>
+            </div>
           )}
           <div ref={feedEndRef} />
         </div>
@@ -408,15 +522,25 @@ export default function GroupAiChatPanel({
             type="text"
             className="gchat-input"
             maxLength={1000}
-            placeholder='Message group or type e.g. "I paid 500 pesos for lunch"'
+            placeholder='Chat or ask @AmbagAI (e.g. "Who owes what?" or "I paid 500 for lunch")'
             value={message}
             onChange={(e) => setMessage(e.target.value)}
-            disabled={sending || parsing}
+            disabled={sending || aiThinking || parsing}
           />
+          <button
+            type="button"
+            className="gchat-ask-btn"
+            disabled={aiThinking || sending || !message.trim()}
+            onClick={() => handleAskAi()}
+            title="Send message and get an instant Gemini AI reply"
+          >
+            {aiThinking ? <Loader2 size={15} className="rscan-spin" /> : <Sparkles size={15} />}
+            Ask AI
+          </button>
           <button
             type="submit"
             className="gai-btn-primary"
-            disabled={sending || !message.trim()}
+            disabled={sending || aiThinking || !message.trim()}
             aria-label="Send message"
           >
             {sending ? <Loader2 size={15} className="rscan-spin" /> : <Send size={15} />}
@@ -441,25 +565,9 @@ export default function GroupAiChatPanel({
           <button
             type="button"
             className="gai-btn-secondary"
-            disabled={parsing || !message.trim()}
-            onClick={() => handleParse()}
-          >
-            {parsing ? (
-              <>
-                <Loader2 size={15} className="rscan-spin" /> Analyzing…
-              </>
-            ) : (
-              <>
-                <Sparkles size={15} /> Parse draft with Gemini AI
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            className="gai-btn-secondary"
             onClick={onSwitchToManualExpense}
           >
-            Enter manually instead
+            Add expense manually
           </button>
         </div>
       </div>
@@ -471,7 +579,7 @@ export default function GroupAiChatPanel({
             <span>{error}</span>
           </div>
           <div className="rscan-alert-actions">
-            <button type="button" className="gai-btn-secondary" onClick={() => handleParse()}>
+            <button type="button" className="gai-btn-secondary" onClick={() => handleAskAi()}>
               <RotateCcw size={14} /> Retry
             </button>
             <button type="button" className="gai-btn-secondary" onClick={onSwitchToManualExpense}>

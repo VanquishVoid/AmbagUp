@@ -221,12 +221,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .dash .gchat-input {
   flex: 1;
   width: 100%;
-  min-width: 0;
+  min-width: 180px;
   padding: 11px 14px;
   border-radius: 26px;
   border: 1px solid var(--line);
@@ -237,6 +238,60 @@
 
 .dash .gchat-input:focus {
   border-color: var(--ink);
+}
+
+.gchat-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--lime);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.gchat-verified-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lime) 25%, transparent);
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.gchat-msg.ai {
+  max-width: 92%;
+}
+
+.gchat-msg.ai .gchat-bubble {
+  background: #141512;
+  color: #fafaf2;
+  border-color: #2f3128;
+  white-space: pre-wrap;
+}
+
+.gchat-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.dash .gchat-ask-btn {
+  margin-left: 0;
+  background: var(--ink);
+  color: var(--lime);
+  padding: 10px 15px;
+  border-radius: 30px;
+  font-size: 13px;
+  font-weight: 850;
+  gap: 6px;
+}
+
+.dash .gchat-ask-btn:disabled {
+  opacity: 0.45;
 }
 
 .dash .gai-btn-primary:disabled {

@@ -5,16 +5,29 @@ import {
   UnreadableReceiptError,
   validateAndNormalizeReceipt,
 } from "./services/receiptValidation";
+import {
+  computeGroupFinancialSummary,
+  validateParsedChatResponse,
+  validatePaymentProofResponse,
+} from "./services/geminiGroupAiService";
 
 interface WorkerEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
   FRONTEND_URL?: string;
+  ALLOWED_ORIGINS?: string;
   AUTH_SECRET?: string;
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SECRET_KEY?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  GEMINI_FALLBACK_MODEL?: string;
+  BREVO_API_KEY?: string;
+  BREVO_SENDER_EMAIL?: string;
+  BREVO_SENDER_NAME?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  PASSWORD_RESET_TTL_MINUTES?: string;
 }
 
 interface SessionPayload {
@@ -36,21 +49,19 @@ interface DbUserRow {
   created_at: string;
 }
 
-const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
-const MIN_RECEIPT_BYTES = 100;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MIN_IMAGE_BYTES = 100;
 const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
+const DEFAULT_FALLBACK_MODEL = "gemini-3.6-flash";
 
-const RECEIPT_PROMPT = `You are a financial receipt data extraction engine for AmbagUp, a group expense tracker.
-Analyze the provided receipt image and extract ONLY what is visibly present on the receipt.
-1. Never invent missing values. Use null if not clearly visible.
-2. Set isReceipt=false if not a readable receipt.
-3. Use currency="PHP" when Philippine pesos are indicated; 3-letter ISO code if another currency is shown; otherwise null.
-4. Use YYYY-MM-DD for date and HH:MM (24h) for time when visible, else null.
-5. Extract each line item (name, quantity, unitPrice, subtotal, uncertain).
+const RECEIPT_PROMPT = `Analyze this receipt image and extract ONLY what is visibly present.
+1. Never invent missing values; use null when unclear. 2. Set isReceipt=false if not a readable receipt.
+3. Use currency="PHP" for Philippine pesos, 3-letter ISO if another currency is shown, else null.
+4. Date YYYY-MM-DD, time HH:MM (24h). 5. Extract items (name, quantity, unitPrice, subtotal, uncertain).
 6. Extract subtotal, tax, serviceCharge, discount (positive), additionalFees, total as printed without altering totals.
-7. Put blurry/uncertain field names in uncertainFields and notes in warnings. Set confidence to high/medium/low.`;
+7. Put blurry/uncertain fields in uncertainFields and notes in warnings. Set confidence to high/medium/low.`;
 
-const RECEIPT_RESPONSE_SCHEMA = {
+const RECEIPT_SCHEMA = {
   type: "OBJECT",
   properties: {
     isReceipt: { type: "BOOLEAN" },
@@ -86,45 +97,75 @@ const RECEIPT_RESPONSE_SCHEMA = {
   required: ["isReceipt", "items", "confidence", "uncertainFields", "warnings"],
 };
 
-function json(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+const CHAT_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    intent: { type: "STRING", enum: ["expense", "payment", "debt", "unknown"] },
+    payerName: { type: "STRING", nullable: true },
+    amount: { type: "NUMBER", nullable: true },
+    description: { type: "STRING", nullable: true },
+    date: { type: "STRING", nullable: true },
+    currency: { type: "STRING", nullable: true },
+    category: { type: "STRING", nullable: true },
+    confidence: { type: "STRING", enum: ["high", "medium", "low"] },
+    uncertainFields: { type: "ARRAY", items: { type: "STRING" } },
+    warnings: { type: "ARRAY", items: { type: "STRING" } },
+  },
+  required: ["intent", "confidence", "uncertainFields", "warnings"],
+};
+
+const PROOF_PROMPT = `Extract ONLY visibly present transaction fields from this payment screenshot (GCash/Maya/Bank/etc).
+1. Never invent missing fields; use null if unclear. 2. Set isPaymentProof=false if not a payment proof.
+3. Extract payerName, recipientName, amount, currency (PHP when pesos shown), date (YYYY-MM-DD), time (HH:MM), referenceNumber, paymentMethod, transactionStatus.
+4. Put blurry/uncertain fields in uncertainFields and notes in warnings. Set confidence to high/medium/low.`;
+
+const PROOF_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    isPaymentProof: { type: "BOOLEAN" },
+    payerName: { type: "STRING", nullable: true },
+    recipientName: { type: "STRING", nullable: true },
+    amount: { type: "NUMBER", nullable: true },
+    currency: { type: "STRING", nullable: true },
+    date: { type: "STRING", nullable: true },
+    time: { type: "STRING", nullable: true },
+    referenceNumber: { type: "STRING", nullable: true },
+    paymentMethod: { type: "STRING", nullable: true },
+    transactionStatus: { type: "STRING", nullable: true },
+    confidence: { type: "STRING", enum: ["high", "medium", "low"] },
+    uncertainFields: { type: "ARRAY", items: { type: "STRING" } },
+    warnings: { type: "ARRAY", items: { type: "STRING" } },
+  },
+  required: ["isPaymentProof", "confidence", "uncertainFields", "warnings"],
+};
+
+function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "private, no-store",
-      ...extraHeaders,
-    },
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store", ...extra },
   });
 }
 
-function apiError(
-  status: number,
-  code: string,
-  message: string,
-  options?: { canRetry?: boolean; canUseManualEntry?: boolean }
-): Response {
+function apiError(status: number, code: string, message: string, opts?: { canRetry?: boolean; canUseManualEntry?: boolean }): Response {
   return json(
     {
       success: false,
       error: {
         code,
         message,
-        ...(options?.canRetry !== undefined ? { canRetry: options.canRetry } : {}),
-        ...(options?.canUseManualEntry !== undefined ? { canUseManualEntry: options.canUseManualEntry } : {}),
+        ...(opts?.canRetry !== undefined ? { canRetry: opts.canRetry } : {}),
+        ...(opts?.canUseManualEntry !== undefined ? { canUseManualEntry: opts.canUseManualEntry } : {}),
       },
     },
     status
   );
 }
 
-// Lightweight Supabase PostgREST helper (zero SDK overhead)
 function getSbConfig(env: WorkerEnv) {
   const url = env.SUPABASE_URL?.trim()?.replace(/\/$/, "");
   const secret = env.SUPABASE_SECRET_KEY?.trim();
   const pub = env.SUPABASE_PUBLISHABLE_KEY?.trim();
-  if (!url || !secret || url === "https://your-project-ref.supabase.co" || secret === "sb_secret_your_key_here") {
-    return null;
-  }
+  if (!url || !secret || url === "https://your-project-ref.supabase.co" || secret === "sb_secret_your_key_here") return null;
   return { url, secret, pub: pub || "" };
 }
 
@@ -151,6 +192,10 @@ async function sbRest<T>(
   return { data: text ? (JSON.parse(text) as T) : null, ok: true, status: res.status };
 }
 
+function sha256Hex(v: string): string {
+  return crypto.createHash("sha256").update(v).digest("hex");
+}
+
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto.scryptSync(password, salt, 64).toString("hex");
@@ -162,53 +207,42 @@ function verifyPassword(password: string, storedHash: string): boolean {
   if (!salt || !key) return false;
   const derived = crypto.scryptSync(password, salt, 64);
   const keyBuf = Buffer.from(key, "hex");
-  if (derived.length !== keyBuf.length) return false;
-  return crypto.timingSafeEqual(derived, keyBuf);
+  return derived.length === keyBuf.length && crypto.timingSafeEqual(derived, keyBuf);
 }
 
-function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttlSeconds = 604800): string {
+function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttl = 604800): string {
   const secret = env.AUTH_SECRET?.trim() || "ambagup-dev-secret-change-in-production";
-  const fullPayload: SessionPayload = { ...payload, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify(fullPayload)).toString("base64url");
-  const sig = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
-  return `${header}.${body}.${sig}`;
+  const full: SessionPayload = { ...payload, exp: Math.floor(Date.now() / 1000) + ttl };
+  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const b = Buffer.from(JSON.stringify(full)).toString("base64url");
+  const s = crypto.createHmac("sha256", secret).update(`${h}.${b}`).digest("base64url");
+  return `${h}.${b}.${s}`;
 }
 
 function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
   const secret = env.AUTH_SECRET?.trim() || "ambagup-dev-secret-change-in-production";
   const parts = token.split(".");
   if (parts.length !== 3) return null;
-  const [header, body, sig] = parts;
-  const expected = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  const [h, b, s] = parts;
+  const exp = crypto.createHmac("sha256", secret).update(`${h}.${b}`).digest("base64url");
+  const a = Buffer.from(s);
+  const c = Buffer.from(exp);
+  if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return null;
   try {
-    const decoded = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as SessionPayload;
-    return decoded.exp >= Math.floor(Date.now() / 1000) ? decoded : null;
+    const d = JSON.parse(Buffer.from(b, "base64url").toString("utf8")) as SessionPayload;
+    return d.exp >= Math.floor(Date.now() / 1000) ? d : null;
   } catch {
     return null;
   }
 }
 
 function toSafeUser(row: DbUserRow) {
-  return {
-    id: row.id,
-    email: row.email,
-    name: row.name,
-    avatarColor: row.avatar_color,
-    provider: row.provider,
-    createdAt: row.created_at,
-  };
+  return { id: row.id, email: row.email, name: row.name, avatarColor: row.avatar_color, provider: row.provider, createdAt: row.created_at };
 }
 
 async function findUserByEmail(cfg: { url: string; secret: string }, email: string): Promise<DbUserRow | null> {
-  const res = await sbRest<DbUserRow[]>(
-    cfg,
-    `users?select=id,email,name,avatar_color,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`
-  );
-  return res.ok && res.data?.[0] ? res.data[0] : null;
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
+  return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
 async function authenticate(request: Request, env: WorkerEnv, cfg: { url: string; secret: string }): Promise<DbUserRow | null> {
@@ -220,10 +254,32 @@ async function authenticate(request: Request, env: WorkerEnv, cfg: { url: string
   return user && user.id === session.sub ? user : null;
 }
 
-function cents(value: unknown) {
-  if (typeof value !== "number" || value < 0) return NaN;
-  const r = Math.round(value * 100);
-  return Number.isSafeInteger(r) && Math.abs(r / 100 - value) < 1e-7 ? r : NaN;
+async function getRoomAccess(
+  cfg: { url: string; secret: string },
+  userId: string,
+  roomId: string
+): Promise<{ allowed: boolean; role?: "owner" | "treasurer" | "member" }> {
+  const [m, r] = await Promise.all([
+    sbRest<Array<{ room_id: string; role: "owner" | "treasurer" | "member" }>>(
+      cfg,
+      `room_members?select=room_id,role&room_id=eq.${encodeURIComponent(roomId)}&user_id=eq.${encodeURIComponent(userId)}&limit=1`
+    ),
+    sbRest<Array<{ id: string; created_by: string | null }>>(
+      cfg,
+      `rooms?select=id,created_by&id=eq.${encodeURIComponent(roomId)}&limit=1`
+    ),
+  ]);
+  const room = r.ok ? r.data?.[0] : null;
+  if (!room) return { allowed: false };
+  if (room.created_by === userId) return { allowed: true, role: "owner" };
+  if (m.ok && m.data?.[0]) return { allowed: true, role: m.data[0].role || "member" };
+  return { allowed: false };
+}
+
+function cents(v: unknown) {
+  if (typeof v !== "number" || v < 0) return NaN;
+  const r = Math.round(v * 100);
+  return Number.isSafeInteger(r) && Math.abs(r / 100 - v) < 1e-7 ? r : NaN;
 }
 
 function computeBalance(
@@ -261,61 +317,35 @@ function computeBalance(
 function buildEqualSplits(memberIds: string[], totalAmount: number): Record<string, number> {
   const uniqueIds = Array.from(new Set(memberIds));
   const totalCents = Math.round(totalAmount * 100);
-  const baseCents = Math.floor(totalCents / uniqueIds.length);
-  let remainder = totalCents - baseCents * uniqueIds.length;
+  const base = Math.floor(totalCents / uniqueIds.length);
+  let rem = totalCents - base * uniqueIds.length;
   const splits: Record<string, number> = {};
   for (const id of uniqueIds) {
-    const shareCents = baseCents + (remainder > 0 ? 1 : 0);
-    if (remainder > 0) remainder--;
-    splits[id] = shareCents / 100;
+    const share = base + (rem > 0 ? 1 : 0);
+    if (rem > 0) rem--;
+    splits[id] = share / 100;
   }
   return splits;
 }
 
-async function hasRoomAccess(cfg: { url: string; secret: string }, userId: string, roomId: string): Promise<boolean> {
-  const [m, r] = await Promise.all([
-    sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&room_id=eq.${encodeURIComponent(roomId)}&user_id=eq.${encodeURIComponent(userId)}&limit=1`),
-    sbRest<Array<{ id: string; created_by: string | null }>>(cfg, `rooms?select=id,created_by&id=eq.${encodeURIComponent(roomId)}&limit=1`),
-  ]);
-  const room = r.ok ? r.data?.[0] : null;
-  if (!room) return false;
-  return Boolean((m.ok && m.data?.length) || room.created_by === userId);
-}
-
-async function googleEnabled(url: string, pubKey: string): Promise<boolean> {
-  const res = await fetch(`${url}/auth/v1/settings`, {
-    headers: { apikey: pubKey },
-    signal: AbortSignal.timeout(6000),
-  });
-  if (!res.ok) return false;
-  const data = (await res.json()) as { external?: { google?: boolean } };
-  return data.external?.google === true;
-}
-
-function detectMimeAndValidate(
-  buffer: Buffer,
-  declaredMime: string
-): "image/jpeg" | "image/png" | "image/webp" | { status: number; code: string; message: string } {
-  if (buffer.length === 0) return { status: 400, code: "MISSING_IMAGE", message: "No receipt image was uploaded." };
-  if (buffer.length > MAX_RECEIPT_BYTES) return { status: 413, code: "IMAGE_TOO_LARGE", message: "Receipt image exceeds 8 MB." };
+function detectMimeAndValidate(buffer: Buffer, declaredMime: string): "image/jpeg" | "image/png" | "image/webp" | { status: number; code: string; message: string } {
+  if (buffer.length === 0) return { status: 400, code: "MISSING_IMAGE", message: "No image was uploaded." };
+  if (buffer.length > MAX_IMAGE_BYTES) return { status: 413, code: "IMAGE_TOO_LARGE", message: "Image exceeds 8 MB." };
 
   let mime: "image/jpeg" | "image/png" | "image/webp" | null = null;
   if (buffer.length >= 12) {
     if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) mime = "image/jpeg";
-    else if (
-      buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
-      buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
-    ) mime = "image/png";
+    else if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) mime = "image/png";
     else if (buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP") mime = "image/webp";
   }
 
-  const allowedDeclared = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+  const allowed = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
   if (!mime) {
-    return !allowedDeclared.has(declaredMime.toLowerCase())
+    return !allowed.has(declaredMime.toLowerCase())
       ? { status: 415, code: "UNSUPPORTED_FILE_TYPE", message: "Unsupported file format. Please upload JPG, JPEG, PNG, or WebP." }
       : { status: 400, code: "CORRUPTED_IMAGE", message: "The uploaded image appears corrupted or unreadable." };
   }
-  if (buffer.length < MIN_RECEIPT_BYTES) return { status: 400, code: "CORRUPTED_IMAGE", message: "The uploaded image appears corrupted." };
+  if (buffer.length < MIN_IMAGE_BYTES) return { status: 400, code: "CORRUPTED_IMAGE", message: "The uploaded image appears corrupted." };
   if (mime === "image/png" && !(buffer.subarray(12, 16).toString("ascii") === "IHDR" && buffer.includes(Buffer.from("IEND", "ascii")))) {
     return { status: 400, code: "CORRUPTED_IMAGE", message: "The uploaded PNG image appears corrupted." };
   }
@@ -330,54 +360,147 @@ function detectMimeAndValidate(
   return mime;
 }
 
-const scanRateBuckets = new Map<string, number[]>();
-function checkScanRateLimit(userId: string): number | null {
-  const windowMs = 900_000;
+const rateBuckets = new Map<string, number[]>();
+function checkRate(key: string, maxRequests: number, windowMs = 900_000): number | null {
   const now = Date.now();
-  const list = (scanRateBuckets.get(userId) ?? []).filter((t) => t > now - windowMs);
-  if (list.length >= 20) return Math.max(1, Math.ceil((list[0] + windowMs - now) / 1000));
+  const list = (rateBuckets.get(key) ?? []).filter((t) => t > now - windowMs);
+  if (list.length >= maxRequests) return Math.max(1, Math.ceil((list[0] + windowMs - now) / 1000));
   list.push(now);
-  scanRateBuckets.set(userId, list);
+  rateBuckets.set(key, list);
   return null;
 }
 
-async function callGeminiRest(env: WorkerEnv, imageBuffer: Buffer, mimeType: "image/jpeg" | "image/png" | "image/webp") {
+async function callGemini(
+  env: WorkerEnv,
+  parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>,
+  opts: { schema?: Record<string, unknown>; jsonMode: boolean }
+): Promise<{ text: string; model: string }> {
   const apiKey = env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === "your_api_key_here") {
-    throw { status: 503, code: "AI_SERVICE_UNAVAILABLE", message: "Receipt scanning AI is not configured right now. You can continue with manual expense entry." };
-  }
-  const model = env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  let res: Response;
-  try {
-    res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(25_000),
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: RECEIPT_PROMPT }, { inlineData: { mimeType, data: imageBuffer.toString("base64") } }] }],
-        generationConfig: { temperature: 0.1, responseMimeType: "application/json", responseSchema: RECEIPT_RESPONSE_SCHEMA },
-      }),
-    });
-  } catch {
-    throw { status: 504, code: "AI_TIMEOUT", message: "Receipt scanning timed out. Please try again or enter the expense manually." };
+    throw { status: 503, code: "AI_SERVICE_UNAVAILABLE", message: "Gemini AI is not configured right now. You can continue manually." };
   }
 
-  if (res.status === 429) throw { status: 429, code: "AI_QUOTA_EXCEEDED", message: "AI receipt scanning quota has been reached. Please enter the expense manually." };
-  if (!res.ok) throw { status: 503, code: "AI_SERVICE_UNAVAILABLE", message: "Receipt scanning AI is temporarily unavailable. Please try again or enter the expense manually." };
+  const primary = env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const fallback = env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
+  const models = Array.from(new Set([primary, fallback].filter(Boolean)));
 
-  const payload = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-  const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) throw new InvalidGeminiResponseError();
+  let lastStatus = 503;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(25_000),
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            temperature: opts.jsonMode ? 0.1 : 0.3,
+            ...(opts.jsonMode ? { responseMimeType: "application/json" } : {}),
+            ...(opts.schema ? { responseSchema: opts.schema } : {}),
+          },
+        }),
+      });
+    } catch {
+      if (i < models.length - 1) continue;
+      throw { status: 504, code: "AI_TIMEOUT", message: "AI request timed out. Please try again or continue manually." };
+    }
 
-  let parsed: unknown;
+    lastStatus = res.status;
+    if (!res.ok) {
+      if (i < models.length - 1 && (res.status === 404 || res.status === 429 || res.status === 503)) continue;
+      if (res.status === 429) throw { status: 429, code: "AI_QUOTA_EXCEEDED", message: "AI quota reached. You can continue manually." };
+      throw { status: 503, code: "AI_SERVICE_UNAVAILABLE", message: "AI service is temporarily unavailable. You can continue manually." };
+    }
+
+    const payload = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    const text = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) throw new InvalidGeminiResponseError();
+    return { text, model };
+  }
+
+  throw { status: lastStatus === 429 ? 429 : 503, code: "AI_SERVICE_UNAVAILABLE", message: "AI service is temporarily unavailable." };
+}
+
+function parseJsonSafe(rawText: string): unknown {
   try {
-    parsed = JSON.parse(rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, ""));
+    return JSON.parse(rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, ""));
   } catch {
     throw new InvalidGeminiResponseError();
   }
-  return { data: validateAndNormalizeReceipt(parsed), model };
+}
+
+async function googleEnabled(url: string, pubKey: string): Promise<boolean> {
+  const res = await fetch(`${url}/auth/v1/settings`, { headers: { apikey: pubKey }, signal: AbortSignal.timeout(6000) });
+  return res.ok && ((await res.json()) as { external?: { google?: boolean } }).external?.google === true;
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function parseSenderAddress(rawFrom: string, fallbackName = "AmbagUp Security") {
+  const m = rawFrom.match(/^(?:"?([^"<]+?)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
+  if (m) return { name: m[1]?.trim() || fallbackName, email: m[2].trim() };
+  const t = rawFrom.trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t) ? { name: fallbackName, email: t } : { name: fallbackName, email: "" };
+}
+
+async function sendRecoveryEmailViaProvider(env: WorkerEnv, to: string, name: string, code: string, url: string, mins: number) {
+  const brevoKey = env.BREVO_API_KEY?.trim();
+  const resendKey = env.RESEND_API_KEY?.trim();
+  const hasBrevo = Boolean(brevoKey && brevoKey !== "xkeysib-your_api_key_here");
+  const hasResend = Boolean(resendKey && resendKey !== "re_your_api_key_here");
+  if (!hasBrevo && !hasResend) {
+    throw { status: 503, code: "EMAIL_NOT_CONFIGURED", message: "Password recovery email delivery is not configured on the server yet." };
+  }
+
+  const from = env.EMAIL_FROM?.trim() || "AmbagUp Security <onboarding@resend.dev>";
+  const safeName = escapeHtml(name || "there");
+  const safeCode = escapeHtml(code);
+  const safeUrl = escapeHtml(url);
+  const subject = "AmbagUp — Your Password Recovery Code";
+  const text = `Hi ${name || "there"},\n\nYour 6-digit recovery code: ${code}\nOr open this one-time link: ${url}\n\nThis code and link expire in ${mins} minutes and can only be used once.\n\n— AmbagUp Security`;
+  const html = `<!doctype html><html lang="en"><body style="margin:0;padding:24px;background:#f8f8f2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#12130f;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #d7d8ce;border-radius:16px;overflow:hidden;"><tr><td style="background:#10110e;padding:20px 28px;color:#ffffff;"><span style="font-size:22px;font-weight:900;letter-spacing:-0.04em;">AMBAGUP</span><span style="display:inline-block;margin-left:8px;padding:3px 9px;background:#ceff00;color:#10110e;font-size:11px;font-weight:800;border-radius:12px;">SECURITY</span></td></tr><tr><td style="padding:28px;"><h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;">Reset your password</h1><p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#4a4c45;">Hi ${safeName}, we received a request to reset the password for your AmbagUp account. Enter the verification code below on the website:</p><div style="margin:0 0 22px;padding:18px;background:#f8f8f2;border:1px solid #d7d8ce;border-radius:12px;text-align:center;"><div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#62645c;margin-bottom:6px;">One-Time Verification Code</div><div style="font-size:34px;font-weight:900;letter-spacing:0.22em;font-family:monospace;color:#10110e;">${safeCode}</div></div><p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#4a4c45;">Or open this one-time recovery link directly:</p><p style="margin:0 0 24px;"><a href="${safeUrl}" style="display:inline-block;padding:13px 24px;background:#ceff00;color:#10110e;text-decoration:none;font-weight:800;font-size:14px;border-radius:30px;">Reset Password</a></p><p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#62645c;">This code and link expire in <strong>${mins} minutes</strong> and can only be used once.</p><p style="margin:0;font-size:13px;line-height:1.5;color:#62645c;">If you didn't request this reset, you can safely ignore this email.</p></td></tr></table></body></html>`;
+
+  if (hasBrevo && brevoKey) {
+    const parsed = parseSenderAddress(from);
+    const senderEmail = env.BREVO_SENDER_EMAIL?.trim() || parsed.email;
+    const senderName = env.BREVO_SENDER_NAME?.trim() || parsed.name || "AmbagUp Security";
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": brevoKey, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: to, ...(name ? { name } : {}) }],
+        subject,
+        htmlContent: html,
+        textContent: text,
+      }),
+    });
+    const payload = (await res.json().catch(() => null)) as { messageId?: string; message?: string } | null;
+    if (!res.ok || !payload?.messageId) {
+      throw { status: 503, code: "EMAIL_DELIVERY_FAILED", message: "Email delivery failed. Please try again later." };
+    }
+    return;
+  }
+
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to: [to], subject, text, html }),
+  });
+  const payload = (await res.json().catch(() => null)) as { id?: string; message?: string } | null;
+  if (!res.ok || !payload?.id) {
+    throw { status: 503, code: "EMAIL_DELIVERY_FAILED", message: "Email delivery failed. Please try again later." };
+  }
 }
 
 async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
@@ -386,35 +509,52 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
   const cfg = getSbConfig(env);
   const frontendOrigin = (env.FRONTEND_URL || url.origin).replace(/\/$/, "");
 
+  // GET /api/health
   if (method === "GET" && path === "/api/health") {
-    const geminiKey = env.GEMINI_API_KEY?.trim();
+    const gKey = env.GEMINI_API_KEY?.trim();
+    const bKey = env.BREVO_API_KEY?.trim();
+    const rKey = env.RESEND_API_KEY?.trim();
+    const hasBrevo = Boolean(bKey && bKey !== "xkeysib-your_api_key_here");
+    const hasResend = Boolean(rKey && rKey !== "re_your_api_key_here");
     return json({
       status: "ok",
       service: "ambagup-worker",
       supabaseConfigured: Boolean(cfg),
-      geminiConfigured: Boolean(geminiKey && geminiKey !== "your_api_key_here"),
+      emailConfigured: hasBrevo || hasResend,
+      emailProvider: hasBrevo ? "brevo" : hasResend ? "resend" : null,
+      geminiConfigured: Boolean(gKey && gKey !== "your_api_key_here"),
+      geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
       timestamp: new Date().toISOString(),
     });
   }
 
+  // GET /api/trips
   if (method === "GET" && path === "/api/trips") {
-    // Public landing data must never come from the private rooms table.
+    if (cfg) {
+      const r = await sbRest<Array<{ id: string; name: string; biome: string; target_amount: number; current_amount: number }>>(
+        cfg,
+        "rooms?select=id,name,biome,target_amount,current_amount&order=created_at.asc&limit=20"
+      );
+      if (r.ok && r.data) {
+        return json({ trips: r.data.map((t) => ({ id: t.id, name: t.name, biome: t.biome, targetAmount: Number(t.target_amount), currentAmount: Number(t.current_amount) })) });
+      }
+    }
     return json({ trips: [] });
   }
 
-  if (!env.AUTH_SECRET?.trim() || env.AUTH_SECRET === "ambagup-dev-secret-change-in-production") {
-    return json({ error: "Account service unavailable." }, 503);
-  }
-
+  // Auth routes
   if (method === "GET" && path === "/api/auth/providers") {
     const isGoogle = Boolean(cfg && cfg.pub && (await googleEnabled(cfg.url, cfg.pub).catch(() => false)));
     return json({ google: isGoogle }, 200, { "Cache-Control": "private, max-age=60" });
   }
 
+  if (method === "POST" && path === "/api/auth/logout") {
+    return json({ success: true, message: "Signed out." });
+  }
+
   if (method === "POST" && path === "/api/auth/google") {
     const unavailable = "Google sign-in isn’t enabled yet. Please use email.";
     if (!cfg || !cfg.pub) return json({ error: unavailable }, 503);
-
     try {
       const body = (await request.json().catch(() => ({}))) as { code?: unknown; verifier?: unknown };
       if (body.code === undefined) {
@@ -428,56 +568,32 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         authUrl.searchParams.set("code_challenge_method", "s256");
         return json({ url: authUrl.href, verifier, origin: new URL(frontendOrigin).origin });
       }
-
       if (typeof body.code !== "string" || !body.code || typeof body.verifier !== "string" || !/^[a-zA-Z0-9._~-]{43,128}$/.test(body.verifier)) {
         return json({ error: "Restart Google sign-in in this tab." }, 400);
       }
-
       const tokenRes = await fetch(`${cfg.url}/auth/v1/token?grant_type=pkce`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: cfg.pub },
         body: JSON.stringify({ auth_code: body.code, code_verifier: body.verifier }),
       });
       if (!tokenRes.ok) return json({ error: "Google sign-in expired or could not be verified." }, 401);
-      const tokenData = (await tokenRes.json()) as {
-        user?: {
-          id: string;
-          email?: string;
-          email_confirmed_at?: string;
-          app_metadata?: { provider?: string };
-          user_metadata?: { full_name?: string };
-        };
-      };
-      const identity = tokenData.user;
+      const identity = ((await tokenRes.json()) as { user?: { id: string; email?: string; email_confirmed_at?: string; app_metadata?: { provider?: string }; user_metadata?: { full_name?: string } } }).user;
       if (!identity?.email || !identity.email_confirmed_at || identity.app_metadata?.provider !== "google") {
         return json({ error: "Google sign-in expired or could not be verified." }, 401);
       }
-
       const email = identity.email.toLowerCase();
       const id = "google_" + identity.id;
       const existing = await findUserByEmail(cfg, email);
-      if (existing && (existing.id !== id || existing.provider !== "google")) {
-        return json({ error: "This email already has an account. Use the original sign-in method." }, 409);
-      }
-
       let account = existing;
       if (!account) {
         const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,provider,password_hash,created_at", {
           method: "POST",
           prefer: "return=representation",
-          body: {
-            id,
-            email,
-            name: String(identity.user_metadata?.full_name || email.split("@")[0]).slice(0, 40),
-            avatar_color: "#ceff00",
-            provider: "google",
-            password_hash: null,
-          },
+          body: { id, email, name: String(identity.user_metadata?.full_name || email.split("@")[0]).slice(0, 40), avatar_color: "#ceff00", provider: "google", password_hash: null },
         });
-        if (!ins.ok || !ins.data?.[0]) throw new Error("Insert user failed");
+        if (!ins.ok || !ins.data?.[0]) throw new Error("Insert failed");
         account = ins.data[0];
       }
-
       const user = { id: account.id, email: account.email, name: account.name, avatarColor: account.avatar_color, provider: account.provider };
       return json({ user, token: signToken(env, { ...user, sub: account.id }) });
     } catch {
@@ -493,10 +609,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!email || !email.includes("@")) return json({ error: "Please enter a valid email address." }, 400);
     if (password.length < 6) return json({ error: "Password must be at least 6 characters long." }, 400);
     if (await findUserByEmail(cfg, email)) return json({ error: "An account with this email already exists." }, 409);
-
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 40) : email.split("@")[0];
     const avatarColor = typeof body.avatarColor === "string" ? body.avatarColor : "#38bdf8";
-
     const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,provider,password_hash,created_at", {
       method: "POST",
       prefer: "return=representation",
@@ -504,8 +618,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     });
     const created = ins.ok ? ins.data?.[0] : null;
     if (!created) return json({ error: "Could not create account." }, 503);
-    const token = signToken(env, { sub: created.id, email: created.email, name: created.name, avatarColor: created.avatar_color, provider: created.provider });
-    return json({ token, user: toSafeUser(created) }, 201);
+    return json({ token: signToken(env, { sub: created.id, email: created.email, name: created.name, avatarColor: created.avatar_color, provider: created.provider }), user: toSafeUser(created) }, 201);
   }
 
   if (method === "POST" && path === "/api/auth/login") {
@@ -514,85 +627,191 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
     if (!email || !password) return json({ error: "Email and password are required." }, 400);
-
     const user = await findUserByEmail(cfg, email);
-    if (!user || !user.password_hash || !verifyPassword(password, user.password_hash)) {
-      return json({ error: "Invalid email or password." }, 401);
-    }
-    const token = signToken(env, { sub: user.id, email: user.email, name: user.name, avatarColor: user.avatar_color, provider: user.provider });
-    return json({ token, user: toSafeUser(user) });
-  }
-
-  if (method === "POST" && path === "/api/auth/forgot-password") {
-    return json({ error: "Password recovery needs email delivery. Please contact your administrator." }, 503);
+    if (!user || !user.password_hash || !verifyPassword(password, user.password_hash)) return json({ error: "Invalid email or password." }, 401);
+    return json({ token: signToken(env, { sub: user.id, email: user.email, name: user.name, avatarColor: user.avatar_color, provider: user.provider }), user: toSafeUser(user) });
   }
 
   if (method === "GET" && path === "/api/auth/me") {
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
     const user = await authenticate(request, env, cfg);
-    if (!user) return json({ error: "Invalid or expired session token." }, 401);
-    return json({ user: toSafeUser(user) });
+    return user ? json({ user: toSafeUser(user) }) : json({ error: "Invalid or expired session token." }, 401);
   }
 
-  if (method === "POST" && path === "/api/groups") {
-    if (!cfg) return json({ error: "Group service unavailable." }, 503);
-    const user = await authenticate(request, env, cfg);
-    if (!user) return json({ error: "Sign in again to create a group." }, 401);
-    const { name, biome, target_amount: goal } = (await request.json().catch(() => null) ?? {}) as Record<string, unknown>;
-    if (typeof name !== "string" || !name.trim() || name.trim().length > 60 ||
-        typeof biome !== "string" || !["beach", "foodtrip", "class"].includes(biome) ||
-        typeof goal !== "number" || !Number.isFinite(goal) || goal < 0 || goal > 999999999 ||
-        Math.abs(Math.round(goal * 100) / 100 - goal) > 1e-7) {
-      return json({ error: "Enter a name, cover and valid peso goal." }, 400);
-    }
-    const room = { id: "rm_" + crypto.randomUUID().replace(/-/g, ""), name: name.trim(), biome, target_amount: goal };
-    const failed = () => json({ error: "Couldn’t confirm the save. Check your groups before retrying." }, 503);
-    const saved = await sbRest(cfg, "rooms", { method: "POST", body: { ...room, created_by: user.id } });
-    if (!saved.ok) return failed();
-    const membership = { room_id: room.id, user_id: user.id };
-    const added = await sbRest(cfg, "room_members", { method: "POST", body: { ...membership, role: "owner" } });
-    if (!added.ok) {
-      const uid = encodeURIComponent(user.id);
-      const existing = await sbRest<unknown[]>(cfg, `room_members?select=id&room_id=eq.${room.id}&user_id=eq.${uid}`);
-      if (!existing.ok) return failed();
-      if (!existing.data?.length) {
-        const fallback = added.status === 400 && await sbRest(cfg, "room_members", { method: "POST", body: membership });
-        if (!fallback || !fallback.ok) {
-          await sbRest(cfg, `rooms?id=eq.${room.id}&created_by=eq.${uid}`, { method: "DELETE" });
-          return failed();
-        }
+  // Password Recovery routes
+  if (method === "POST" && path === "/api/auth/forgot-password") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const ip = request.headers.get("CF-Connecting-IP") || "anon";
+    const ra = checkRate(`forgot:${ip}`, 5);
+    if (ra !== null) return json({ error: "Too many recovery requests. Please wait.", code: "RATE_LIMIT_EXCEEDED" }, 429, { "Retry-After": String(ra) });
+    const body = (await request.json().catch(() => ({}))) as { email?: unknown; redirectOrigin?: string };
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return json({ error: "Please enter a valid email address.", code: "INVALID_EMAIL" }, 400);
+
+    const allowed = [frontendOrigin, ...(env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean)];
+    let targetOrigin = frontendOrigin;
+    if (body.redirectOrigin) {
+      try {
+        const parsed = new URL(body.redirectOrigin).origin;
+        if (!allowed.includes(parsed)) return json({ error: "Redirect destination is not allowed.", code: "INVALID_REDIRECT_ORIGIN" }, 400);
+        targetOrigin = parsed;
+      } catch {
+        return json({ error: "Redirect destination is not allowed.", code: "INVALID_REDIRECT_ORIGIN" }, 400);
       }
     }
-    return json({ group: { ...room, members: 1, balance: 0, expenses: [] } }, 201);
+
+    const ttlMins = Number(env.PASSWORD_RESET_TTL_MINUTES) || 15;
+    const safeMsg = "If an account exists for that email, we've sent a 6-digit recovery code and link. Please check your inbox.";
+    const user = await findUserByEmail(cfg, email);
+    if (!user) return json({ success: true, message: safeMsg, expiresInMinutes: ttlMins, cooldownSeconds: 60 });
+
+    const existing = await sbRest<Array<{ requested_at: string }>>(cfg, `password_resets?select=requested_at&email=eq.${encodeURIComponent(email)}&limit=1`);
+    const prevAt = existing.ok && existing.data?.[0]?.requested_at ? Date.parse(existing.data[0].requested_at) : 0;
+    if (prevAt && Date.now() - prevAt < 60_000) {
+      const wait = Math.max(1, Math.ceil((60_000 - (Date.now() - prevAt)) / 1000));
+      return json({ error: `Please wait ${wait} seconds before requesting another code.`, code: "RECOVERY_COOLDOWN" }, 429, { "Retry-After": String(wait) });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const salt = crypto.randomBytes(16).toString("hex");
+    const codeHash = `${salt}:${sha256Hex(`${salt}:${code}`)}`;
+    const linkToken = crypto.randomBytes(32).toString("base64url");
+    const nowIso = new Date().toISOString();
+    const expIso = new Date(Date.now() + ttlMins * 60_000).toISOString();
+
+    try {
+      await sendRecoveryEmailViaProvider(env, email, user.name, code, `${targetOrigin}/?recovery_token=${encodeURIComponent(linkToken)}&email=${encodeURIComponent(email)}`, ttlMins);
+    } catch (e: unknown) {
+      const err = e as { status?: number; code?: string; message?: string };
+      return json({ error: err.message || "Email delivery failed.", code: err.code || "EMAIL_DELIVERY_FAILED" }, err.status || 503);
+    }
+
+    await sbRest(cfg, "password_resets?on_conflict=email", {
+      method: "POST",
+      prefer: "resolution=merge-duplicates",
+      body: { email, code: null, code_hash: codeHash, token_hash: sha256Hex(linkToken), expires_at: expIso, attempts: 0, max_attempts: 5, used_at: null, requested_at: nowIso, verified_session_hash: null, verified_session_expires_at: null },
+    });
+
+    return json({ success: true, message: safeMsg, expiresInMinutes: ttlMins, cooldownSeconds: 60 });
   }
 
+  if (method === "POST" && path === "/api/auth/verify-reset-code") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const body = (await request.json().catch(() => ({}))) as { email?: unknown; code?: unknown };
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const code = typeof body.code === "string" ? body.code.trim() : "";
+    if (!email || !/^\d{6}$/.test(code)) return json({ error: "Valid email and 6-digit code are required.", code: "INVALID_CODE" }, 400);
+
+    const recRes = await sbRest<Array<{ code_hash: string | null; expires_at: string; attempts: number; max_attempts: number; used_at: string | null }>>(
+      cfg,
+      `password_resets?select=code_hash,expires_at,attempts,max_attempts,used_at&email=eq.${encodeURIComponent(email)}&limit=1`
+    );
+    const rec = recRes.ok ? recRes.data?.[0] : null;
+    if (!rec) return json({ error: "Invalid or expired recovery code.", code: "INVALID_CODE" }, 400);
+    if (rec.used_at || !rec.code_hash) return json({ error: "This recovery code has already been used.", code: "RECOVERY_ALREADY_USED" }, 400);
+    if (Date.now() > Date.parse(rec.expires_at)) return json({ error: "This recovery code has expired.", code: "RECOVERY_EXPIRED" }, 400);
+    if (rec.attempts >= rec.max_attempts) return json({ error: "Maximum verification attempts reached.", code: "MAX_ATTEMPTS_EXCEEDED" }, 429);
+
+    const [salt, expHex] = rec.code_hash.split(":");
+    const ok = Boolean(salt && expHex && crypto.timingSafeEqual(Buffer.from(sha256Hex(`${salt}:${code}`), "hex"), Buffer.from(expHex, "hex")));
+    if (!ok) {
+      const next = rec.attempts + 1;
+      await sbRest(cfg, `password_resets?email=eq.${encodeURIComponent(email)}`, { method: "PATCH", body: { attempts: next } });
+      if (next >= rec.max_attempts) return json({ error: "Maximum verification attempts reached.", code: "MAX_ATTEMPTS_EXCEEDED" }, 429);
+      return json({ error: `Incorrect verification code. ${rec.max_attempts - next} attempts remaining.`, code: "INVALID_CODE" }, 400);
+    }
+
+    const sessionToken = crypto.randomBytes(32).toString("base64url");
+    const sessExp = new Date(Date.now() + 10 * 60_000).toISOString();
+    await sbRest(cfg, `password_resets?email=eq.${encodeURIComponent(email)}`, {
+      method: "PATCH",
+      body: { verified_session_hash: sha256Hex(sessionToken), verified_session_expires_at: sessExp },
+    });
+    return json({ success: true, verified: true, email, recoverySessionToken: sessionToken, expiresAt: sessExp });
+  }
+
+  if (method === "POST" && path === "/api/auth/verify-recovery-link") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const body = (await request.json().catch(() => ({}))) as { token?: unknown; email?: unknown };
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    if (!token || token.length < 20) return json({ error: "Invalid recovery link.", code: "INVALID_RECOVERY_LINK" }, 400);
+
+    const recRes = await sbRest<Array<{ email: string; expires_at: string; used_at: string | null }>>(
+      cfg,
+      `password_resets?select=email,expires_at,used_at&token_hash=eq.${encodeURIComponent(sha256Hex(token))}&limit=1`
+    );
+    const rec = recRes.ok ? recRes.data?.[0] : null;
+    if (!rec) return json({ error: "This recovery link is invalid or already used.", code: "INVALID_RECOVERY_LINK" }, 400);
+    if (rec.used_at) return json({ error: "This recovery link has already been used.", code: "RECOVERY_ALREADY_USED" }, 400);
+    if (Date.now() > Date.parse(rec.expires_at)) return json({ error: "This recovery link has expired.", code: "RECOVERY_EXPIRED" }, 400);
+
+    const sessionToken = crypto.randomBytes(32).toString("base64url");
+    const sessExp = new Date(Date.now() + 10 * 60_000).toISOString();
+    await sbRest(cfg, `password_resets?email=eq.${encodeURIComponent(rec.email)}`, {
+      method: "PATCH",
+      body: { verified_session_hash: sha256Hex(sessionToken), verified_session_expires_at: sessExp },
+    });
+    return json({ success: true, verified: true, email: rec.email, recoverySessionToken: sessionToken, expiresAt: sessExp });
+  }
+
+  if (method === "POST" && path === "/api/auth/reset-password") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const sess = typeof body.recoverySessionToken === "string" ? body.recoverySessionToken.trim() : "";
+    const pw = typeof body.newPassword === "string" ? body.newPassword : "";
+    const confirm = typeof body.confirmPassword === "string" ? body.confirmPassword : undefined;
+
+    if (!email) return json({ error: "Valid email is required.", code: "INVALID_EMAIL" }, 400);
+    if (pw.length < 8 || !/[A-Z]/.test(pw) || !/[a-z]/.test(pw) || !/[0-9]/.test(pw)) {
+      return json({ error: "Password must be 8+ characters with uppercase, lowercase, and a number.", code: "WEAK_PASSWORD" }, 400);
+    }
+    if (confirm !== undefined && pw !== confirm) return json({ error: "Passwords do not match.", code: "PASSWORD_MISMATCH" }, 400);
+
+    const recRes = await sbRest<Array<{ verified_session_hash: string | null; verified_session_expires_at: string | null; used_at: string | null; expires_at: string }>>(
+      cfg,
+      `password_resets?select=verified_session_hash,verified_session_expires_at,used_at,expires_at&email=eq.${encodeURIComponent(email)}&limit=1`
+    );
+    const rec = recRes.ok ? recRes.data?.[0] : null;
+    if (!rec || rec.used_at) return json({ error: "Recovery session already used or not found.", code: "RECOVERY_ALREADY_USED" }, 400);
+    if (!sess || !rec.verified_session_hash || !rec.verified_session_expires_at || Date.now() > Date.parse(rec.verified_session_expires_at)) {
+      return json({ error: "Recovery session expired. Please verify a new code.", code: "RECOVERY_EXPIRED" }, 400);
+    }
+    if (!crypto.timingSafeEqual(Buffer.from(sha256Hex(sess), "hex"), Buffer.from(rec.verified_session_hash, "hex"))) {
+      return json({ error: "Invalid recovery session.", code: "INVALID_RECOVERY_SESSION" }, 401);
+    }
+
+    await sbRest(cfg, `users?email=eq.${encodeURIComponent(email)}`, { method: "PATCH", body: { password_hash: hashPassword(pw) } });
+    await sbRest(cfg, `password_resets?email=eq.${encodeURIComponent(email)}`, {
+      method: "PATCH",
+      body: { code: null, code_hash: null, token_hash: null, verified_session_hash: null, verified_session_expires_at: null, used_at: new Date().toISOString() },
+    });
+    return json({ success: true, message: "Password updated successfully. You can now sign in with your new password." });
+  }
+
+  // GET /api/dashboard
   if (method === "GET" && path === "/api/dashboard") {
     if (!cfg) return json({ error: "Could not load your groups." }, 503);
     const user = await authenticate(request, env, cfg);
     if (!user) return json({ error: "Sign in to view your groups." }, 401);
-
     try {
       const mem = await sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&user_id=eq.${encodeURIComponent(user.id)}`);
-      if (!mem.ok || !mem.data) throw new Error("membership fetch failed");
+      if (!mem.ok || !mem.data) throw new Error();
       const ids = mem.data.map((m) => m.room_id);
-      if (!ids.length) return json({ name: user.name, groups: [], roomTools: false });
+      if (!ids.length) return json({ name: user.name, groups: [] });
 
       const inFilter = `in.(${ids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
       const [roomsRes, membersRes, expensesRes, paymentsRes] = await Promise.all([
-        sbRest<Array<{ id: string; name: string; biome: string; target_amount: number }>>(cfg, `rooms?select=id,name,biome,target_amount&id=${encodeURIComponent(inFilter)}&order=updated_at.desc`),
+        sbRest<Array<{ id: string; name: string; biome: string; invite_code: string | null; target_amount: number }>>(cfg, `rooms?select=id,name,biome,invite_code,target_amount&id=${encodeURIComponent(inFilter)}&order=updated_at.desc`),
         sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&room_id=${encodeURIComponent(inFilter)}`),
         sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; splits: unknown; paid_by: string | null; created_at: string }>>(cfg, `expenses?select=id,room_id,title,total_amount,splits,paid_by,created_at&room_id=${encodeURIComponent(inFilter)}&order=created_at.desc`),
         sbRest<Array<{ room_id: string; expense_id: string | null; user_id: string; amount: number; status: string }>>(cfg, `payments?select=room_id,expense_id,user_id,amount,status&room_id=${encodeURIComponent(inFilter)}`),
       ]);
-      if (!roomsRes.ok || !membersRes.ok || !expensesRes.ok || !paymentsRes.ok) throw new Error("dashboard query failed");
+      if (!roomsRes.ok || !membersRes.ok || !expensesRes.ok || !paymentsRes.ok) throw new Error();
 
       const byRoom = <T extends { room_id: string }>(rows: T[]) => {
         const m = new Map<string, T[]>();
-        for (const r of rows) {
-          const l = m.get(r.room_id);
-          if (l) l.push(r);
-          else m.set(r.room_id, [r]);
-        }
+        for (const r of rows) { const l = m.get(r.room_id); if (l) l.push(r); else m.set(r.room_id, [r]); }
         return m;
       };
       const roomExp = byRoom(expensesRes.data ?? []);
@@ -601,20 +820,17 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
       return json({
         name: user.name,
-        roomTools: false,
         groups: (roomsRes.data ?? []).map((room) => {
           const entries = roomExp.get(room.id) ?? [];
           return {
-            ...room,
+            id: room.id,
+            name: room.name,
+            biome: room.biome,
+            inviteCode: room.invite_code ?? null,
+            targetAmount: Number(room.target_amount ?? 0),
             members: roomMem.get(room.id)?.length ?? 0,
             balance: computeBalance(user.id, entries, roomPay.get(room.id) ?? []),
-            expenses: entries.map((item) => ({
-              id: item.id,
-              title: item.title,
-              amount: Number(item.total_amount),
-              date: item.created_at,
-              mine: item.paid_by === user.id,
-            })),
+            expenses: entries.map((item) => ({ title: item.title, amount: Number(item.total_amount), date: item.created_at, mine: item.paid_by === user.id })),
           };
         }),
       });
@@ -623,6 +839,114 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     }
   }
 
+  // POST /api/rooms
+  if (method === "POST" && path === "/api/rooms") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database is not configured.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required. Please sign in.");
+
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const name = typeof body.name === "string" ? body.name.trim().slice(0, 60) : "";
+    if (!name) return apiError(400, "MISSING_NAME", "Please enter a group name.");
+
+    const rawGoal = body.targetAmount ?? body.goal ?? 0;
+    const parsedGoal = typeof rawGoal === "number" ? rawGoal : Number(rawGoal);
+    if (!Number.isFinite(parsedGoal) || parsedGoal < 0 || parsedGoal > 999_999_999) {
+      return apiError(400, "INVALID_GOAL", "Goal amount must be between 0 and 999,999,999.");
+    }
+    const targetAmount = Math.round((parsedGoal + Number.EPSILON) * 100) / 100;
+    const rawBiome = typeof body.biome === "string" ? body.biome.trim().toLowerCase() : "beach";
+    const biome = ["beach", "camp", "foodtrip", "class"].includes(rawBiome) ? rawBiome : "beach";
+    const rawMode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "pool";
+    const mode = rawMode === "splitter" ? "splitter" : "pool";
+
+    const roomIns = await sbRest<Array<{ id: string; name: string; biome: string; mode: string; invite_code: string | null; target_amount: number; current_amount: number }>>(
+      cfg,
+      "rooms?select=id,name,biome,mode,invite_code,target_amount,current_amount",
+      {
+        method: "POST",
+        prefer: "return=representation",
+        body: { name, biome, mode, target_amount: targetAmount, current_amount: 0, created_by: user.id },
+      }
+    );
+    const created = roomIns.ok ? roomIns.data?.[0] : null;
+    if (!created) return apiError(500, "ROOM_CREATE_FAILED", "Could not create the group.");
+
+    const memIns = await sbRest(cfg, "room_members", {
+      method: "POST",
+      body: { room_id: created.id, user_id: user.id, role: "owner" },
+    });
+    if (!memIns.ok) {
+      await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(created.id)}`, { method: "DELETE" });
+      return apiError(500, "ROOM_MEMBER_CREATE_FAILED", "Could not register group ownership.");
+    }
+
+    return json(
+      {
+        success: true,
+        room: {
+          id: created.id,
+          name: created.name,
+          biome: created.biome,
+          mode: created.mode,
+          inviteCode: created.invite_code ?? null,
+          targetAmount: Number(created.target_amount ?? 0),
+          currentAmount: Number(created.current_amount ?? 0),
+          members: 1,
+          balance: 0,
+          expenses: [],
+        },
+      },
+      201
+    );
+  }
+
+  // POST /api/rooms/join
+  if (method === "POST" && path === "/api/rooms/join") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database is not configured.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required. Please sign in.");
+
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawCode = typeof body.inviteCode === "string" ? body.inviteCode.trim().toUpperCase() : "";
+    if (!/^[A-Z0-9]{4,12}$/.test(rawCode)) {
+      return apiError(400, "INVALID_INVITE_CODE", "Please enter a valid group invite code.");
+    }
+
+    const roomRes = await sbRest<Array<{ id: string; name: string; biome: string; invite_code: string | null; target_amount: number }>>(
+      cfg,
+      `rooms?select=id,name,biome,invite_code,target_amount&invite_code=eq.${encodeURIComponent(rawCode)}&limit=1`
+    );
+    const found = roomRes.ok ? roomRes.data?.[0] : null;
+    if (!found) return apiError(404, "ROOM_NOT_FOUND", "No group found with that invite code.");
+
+    const existsRes = await sbRest<Array<{ id: string }>>(
+      cfg,
+      `room_members?select=id&room_id=eq.${encodeURIComponent(found.id)}&user_id=eq.${encodeURIComponent(user.id)}&limit=1`
+    );
+    const alreadyMember = Boolean(existsRes.ok && existsRes.data?.length);
+    if (!alreadyMember) {
+      const joinIns = await sbRest(cfg, "room_members", {
+        method: "POST",
+        body: { room_id: found.id, user_id: user.id, role: "member" },
+      });
+      if (!joinIns.ok) return apiError(500, "JOIN_FAILED", "Could not join the group.");
+    }
+
+    return json({
+      success: true,
+      alreadyMember,
+      room: {
+        id: found.id,
+        name: found.name,
+        biome: found.biome,
+        inviteCode: found.invite_code ?? rawCode,
+        targetAmount: Number(found.target_amount ?? 0),
+      },
+    });
+  }
+
+  // POST /api/expenses
   if (method === "POST" && path === "/api/expenses") {
     if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database is not configured.");
     const user = await authenticate(request, env, cfg);
@@ -632,19 +956,16 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
     const title = typeof body.title === "string" ? body.title.trim().slice(0, 160) : "";
     const parsedTotal = typeof body.totalAmount === "number" ? body.totalAmount : Number(body.totalAmount);
-
     if (!roomId) return apiError(400, "MISSING_ROOM_ID", "A valid roomId is required.");
-    if (!title) return apiError(400, "MISSING_TITLE", "Please enter an expense title or merchant name.");
-    if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) return apiError(400, "INVALID_AMOUNT", "Please enter a valid expense total greater than 0.");
-    if (!(await hasRoomAccess(cfg, user.id, roomId))) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "You do not have permission to add expenses to this group.");
+    if (!title) return apiError(400, "MISSING_TITLE", "Please enter an expense title.");
+    if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) return apiError(400, "INVALID_AMOUNT", "Please enter a valid total > 0.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Forbidden.");
 
     const memRes = await sbRest<Array<{ user_id: string }>>(cfg, `room_members?select=user_id&room_id=eq.${encodeURIComponent(roomId)}`);
-    if (!memRes.ok) return apiError(503, "DB_UNAVAILABLE", "Could not load group members.");
     const memberIds = (memRes.data ?? []).map((r) => r.user_id);
     if (!memberIds.includes(user.id)) memberIds.push(user.id);
-
     const roundedTotal = Math.round((parsedTotal + Number.EPSILON) * 100) / 100;
-    const splits = buildEqualSplits(memberIds, roundedTotal);
+    const confirmedAt = new Date().toISOString();
 
     const ins = await sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; paid_by: string; created_at: string }>>(
       cfg,
@@ -652,60 +973,303 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       {
         method: "POST",
         prefer: "return=representation",
-        body: { room_id: roomId, created_by: user.id, paid_by: user.id, title, total_amount: roundedTotal, split_mode: "equal", splits },
+        body: {
+          room_id: roomId,
+          created_by: user.id,
+          paid_by: user.id,
+          confirmed_by: user.id,
+          confirmed_at: confirmedAt,
+          expense_date: typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : null,
+          title,
+          total_amount: roundedTotal,
+          split_mode: "equal",
+          splits: buildEqualSplits(memberIds, roundedTotal),
+        },
       }
     );
     const created = ins.ok ? ins.data?.[0] : null;
     if (!created) return apiError(500, "EXPENSE_CREATE_FAILED", "Could not save the expense.");
-
-    await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(roomId)}`, { method: "PATCH", body: { updated_at: new Date().toISOString() } });
-    return json({ success: true, expense: { id: created.id, roomId: created.room_id, title: created.title, amount: Number(created.total_amount), date: created.created_at, mine: created.paid_by === user.id } }, 201);
+    await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(roomId)}`, { method: "PATCH", body: { updated_at: confirmedAt } });
+    return json({ success: true, expense: { id: created.id, roomId: created.room_id, title: created.title, amount: Number(created.total_amount), date: created.created_at, mine: true } }, 201);
   }
 
-  if (method === "POST" && path === "/api/ai/scan-receipt") {
-    if (!cfg) return apiError(503, "ROOM_CHECK_UNAVAILABLE", "Could not verify room permissions right now.", { canRetry: true, canUseManualEntry: true });
+  // Payments & Treasurer Approval routes
+  if (method === "GET" && path === "/api/payments") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
     const user = await authenticate(request, env, cfg);
-    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required. Please sign in.");
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const roomId = (url.searchParams.get("roomId") || "").trim();
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    const access = await getRoomAccess(cfg, user.id, roomId);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
 
-    const retryAfter = checkScanRateLimit(user.id);
-    if (retryAfter !== null) {
-      return json({ success: false, error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many receipt scans. Please wait a moment.", canRetry: true, canUseManualEntry: true } }, 429, { "Retry-After": String(retryAfter) });
+    const pRes = await sbRest<Array<Record<string, unknown>>>(
+      cfg,
+      `payments?select=id,room_id,expense_id,user_id,amount,reference_number,payment_method,payer_name,recipient_name,transaction_date,transaction_time,status,verified_by,verified_at,rejection_reason,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`
+    );
+    const rows = pRes.ok && pRes.data ? pRes.data : [];
+    const uids = Array.from(new Set(rows.flatMap((r) => [r.user_id, r.verified_by]).filter((v): v is string => typeof v === "string")));
+    let names = new Map<string, string>();
+    if (uids.length > 0) {
+      const inF = `in.(${uids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
+      const uRes = await sbRest<Array<{ id: string; name: string }>>(cfg, `users?select=id,name&id=${encodeURIComponent(inF)}`);
+      if (uRes.ok && uRes.data) names = new Map(uRes.data.map((u) => [u.id, u.name]));
     }
+    const label = (s: string) => (s === "verified" ? "Approved" : s === "rejected" ? "Rejected" : "Pending Review");
+    return json({
+      success: true,
+      payments: rows.map((r) => ({
+        id: String(r.id),
+        roomId: String(r.room_id),
+        expenseId: r.expense_id ? String(r.expense_id) : null,
+        userId: r.user_id ? String(r.user_id) : null,
+        submittedByName: (typeof r.user_id === "string" && names.get(r.user_id)) || String(r.payer_name || "Member"),
+        amount: Number(r.amount),
+        referenceNumber: (r.reference_number as string) ?? null,
+        paymentMethod: (r.payment_method as string) ?? null,
+        payerName: (r.payer_name as string) ?? null,
+        recipientName: (r.recipient_name as string) ?? null,
+        transactionDate: (r.transaction_date as string) ?? null,
+        transactionTime: (r.transaction_time as string) ?? null,
+        status: String(r.status),
+        statusLabel: label(String(r.status)),
+        verifiedBy: (r.verified_by as string) ?? null,
+        verifiedByName: typeof r.verified_by === "string" ? names.get(r.verified_by) || "Treasurer" : null,
+        verifiedAt: (r.verified_at as string) ?? null,
+        rejectionReason: (r.rejection_reason as string) ?? null,
+        createdAt: String(r.created_at),
+      })),
+      permissions: {
+        currentUserId: user.id,
+        role: access.role ?? "member",
+        canReviewRepayments: access.role === "treasurer" || access.role === "owner",
+      },
+    });
+  }
+
+  if (method === "POST" && path === "/api/payments") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const amt = typeof body.amount === "number" ? body.amount : Number(body.amount);
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!Number.isFinite(amt) || amt <= 0) return apiError(400, "INVALID_AMOUNT", "Amount must be > 0.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const rounded = Math.round((amt + Number.EPSILON) * 100) / 100;
+    const ref = typeof body.referenceNumber === "string" && body.referenceNumber.trim() ? body.referenceNumber.trim().slice(0, 120) : null;
+    const proofHash = typeof body.proofHash === "string" && body.proofHash.trim() ? body.proofHash.trim().slice(0, 64) : null;
+    let possibleDuplicate = false;
+    if (ref) {
+      const d = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&room_id=eq.${encodeURIComponent(roomId)}&reference_number=ilike.${encodeURIComponent(ref)}&limit=1`);
+      if (d.ok && d.data?.length) possibleDuplicate = true;
+    }
+
+    const ins = await sbRest<Array<Record<string, unknown>>>(cfg, "payments?select=id,room_id,amount,status,created_at", {
+      method: "POST",
+      prefer: "return=representation",
+      body: {
+        room_id: roomId,
+        user_id: user.id,
+        amount: rounded,
+        reference_number: ref,
+        payment_method: typeof body.paymentMethod === "string" ? body.paymentMethod.trim().slice(0, 60) : null,
+        payer_name: typeof body.payerName === "string" && body.payerName.trim() ? body.payerName.trim().slice(0, 120) : user.name,
+        recipient_name: typeof body.recipientName === "string" ? body.recipientName.trim().slice(0, 120) : null,
+        transaction_date: typeof body.transactionDate === "string" ? body.transactionDate.trim() : null,
+        transaction_time: typeof body.transactionTime === "string" ? body.transactionTime.trim() : null,
+        proof_hash: proofHash,
+        extracted_metadata: body.extractedMetadata && typeof body.extractedMetadata === "object" ? body.extractedMetadata : {},
+        status: "pending",
+      },
+    });
+    const created = ins.ok ? ins.data?.[0] : null;
+    if (!created) return apiError(500, "PAYMENT_CREATE_FAILED", "Could not submit repayment.");
+    return json({ success: true, possibleDuplicate, payment: { id: created.id, roomId, amount: rounded, status: "pending", statusLabel: "Pending Review" } }, 201);
+  }
+
+  const reviewMatch = path.match(/^\/api\/payments\/([^/]+)\/review$/);
+  if (method === "PATCH" && reviewMatch) {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const paymentId = decodeURIComponent(reviewMatch[1]);
+    const body = (await request.json().catch(() => ({}))) as { decision?: string; rejectionReason?: string };
+    if (body.decision !== "approve" && body.decision !== "reject") return apiError(400, "INVALID_DECISION", "Decision must be approve or reject.");
+    const reason = typeof body.rejectionReason === "string" ? body.rejectionReason.trim().slice(0, 300) : "";
+    if (body.decision === "reject" && !reason) return apiError(400, "REJECTION_REASON_REQUIRED", "Rejection reason is required.");
+
+    const existingRes = await sbRest<Array<{ id: string; room_id: string; user_id: string | null; status: string; amount: number }>>(
+      cfg,
+      `payments?select=id,room_id,user_id,status,amount&id=eq.${encodeURIComponent(paymentId)}&limit=1`
+    );
+    const existing = existingRes.ok ? existingRes.data?.[0] : null;
+    if (!existing) return apiError(404, "PAYMENT_NOT_FOUND", "Repayment not found.");
+
+    const access = await getRoomAccess(cfg, user.id, existing.room_id);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    if (access.role !== "treasurer" && access.role !== "owner") return apiError(403, "FORBIDDEN_TREASURER_ONLY", "Only a group Treasurer or Owner can review repayments.");
+    if (existing.user_id === user.id) return apiError(403, "FORBIDDEN_SELF_APPROVAL", "You cannot approve or reject your own repayment.");
+    if (existing.status !== "pending") return apiError(409, "ALREADY_REVIEWED", "This repayment has already been reviewed.");
+
+    const nextStatus = body.decision === "approve" ? "verified" : "rejected";
+    await sbRest(cfg, `payments?id=eq.${encodeURIComponent(paymentId)}&status=eq.pending`, {
+      method: "PATCH",
+      body: { status: nextStatus, verified_by: user.id, verified_at: new Date().toISOString(), rejection_reason: body.decision === "reject" ? reason : null },
+    });
+    return json({ success: true, payment: { id: paymentId, status: nextStatus, statusLabel: nextStatus === "verified" ? "Approved" : "Rejected" } });
+  }
+
+  // AI endpoints
+  if (method === "POST" && path === "/api/ai/scan-receipt") {
+    if (!cfg) return apiError(503, "ROOM_CHECK_UNAVAILABLE", "Could not verify room permissions.", { canRetry: true, canUseManualEntry: true });
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const ra = checkRate(`ai:${user.id}`, 30);
+    if (ra !== null) return json({ success: false, error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many AI requests.", canRetry: true, canUseManualEntry: true } }, 429, { "Retry-After": String(ra) });
 
     let form: FormData;
     try { form = await request.formData(); } catch { return apiError(400, "UPLOAD_FAILED", "Invalid multipart upload.", { canRetry: true, canUseManualEntry: true }); }
-
     const roomId = String(form.get("roomId") || url.searchParams.get("roomId") || "").trim();
-    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "A valid roomId is required.", { canRetry: true, canUseManualEntry: true });
-    if (!(await hasRoomAccess(cfg, user.id, roomId))) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "You do not have permission to scan receipts for this group room.", { canRetry: false, canUseManualEntry: false });
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.", { canRetry: true, canUseManualEntry: true });
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.", { canRetry: false, canUseManualEntry: false });
 
-    const receiptEntry = form.get("receipt");
-    if (!receiptEntry || typeof receiptEntry === "string") return apiError(400, "MISSING_IMAGE", "No receipt image was uploaded.", { canRetry: true, canUseManualEntry: true });
-
-    const buffer = Buffer.from(await receiptEntry.arrayBuffer());
-    const validated = detectMimeAndValidate(buffer, receiptEntry.type || "");
-    if (typeof validated !== "string") return apiError(validated.status, validated.code, validated.message, { canRetry: true, canUseManualEntry: true });
+    const fileEntry = form.get("receipt");
+    if (!fileEntry || typeof fileEntry === "string") return apiError(400, "MISSING_IMAGE", "No receipt image uploaded.", { canRetry: true, canUseManualEntry: true });
+    const buffer = Buffer.from(await fileEntry.arrayBuffer());
+    const mime = detectMimeAndValidate(buffer, fileEntry.type || "");
+    if (typeof mime !== "string") return apiError(mime.status, mime.code, mime.message, { canRetry: true, canUseManualEntry: true });
 
     try {
-      const { data, model } = await callGeminiRest(env, buffer, validated);
-      if (data.merchant && data.total !== null) {
-        const dupRes = await sbRest<Array<{ id: string; title: string }>>(cfg, `expenses?select=id,title&room_id=eq.${encodeURIComponent(roomId)}&total_amount=eq.${data.total}&limit=10`);
-        if (dupRes.ok && dupRes.data?.some((r) => String(r.title || "").toLowerCase().includes(data.merchant!.toLowerCase()))) {
+      const { text, model } = await callGemini(env, [{ text: RECEIPT_PROMPT }, { inlineData: { mimeType: mime, data: buffer.toString("base64") } }], { schema: RECEIPT_SCHEMA, jsonMode: true });
+      const data = validateAndNormalizeReceipt(parseJsonSafe(text));
+      return json({ success: true, data, meta: { model, requiresReview: true } });
+    } catch (e: unknown) {
+      if (typeof e === "object" && e !== null && "status" in e && "code" in e && "message" in e) {
+        const err = e as { status: number; code: string; message: string };
+        return apiError(err.status, err.code, err.message, { canRetry: true, canUseManualEntry: true });
+      }
+      if (e instanceof InvalidGeminiResponseError) return apiError(502, "INVALID_AI_RESPONSE", "AI returned an invalid response.", { canRetry: true, canUseManualEntry: true });
+      if (e instanceof UnreadableReceiptError) return apiError(422, "UNREADABLE_RECEIPT", e.message, { canRetry: true, canUseManualEntry: true });
+      return apiError(500, "RECEIPT_SCAN_FAILED", "Unexpected receipt scan error.", { canRetry: true, canUseManualEntry: true });
+    }
+  }
+
+  if (method === "POST" && path === "/api/ai/parse-chat") {
+    if (!cfg) return apiError(503, "ROOM_CHECK_UNAVAILABLE", "Database unavailable.", { canRetry: true, canUseManualEntry: true });
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const body = (await request.json().catch(() => ({}))) as { roomId?: string; message?: string };
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const message = typeof body.message === "string" ? body.message.trim() : "";
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (message.length < 3 || message.length > 1000) return apiError(400, "INVALID_MESSAGE", "Enter a message between 3 and 1000 characters.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    try {
+      const prompt = `Parse this AmbagUp group chat message from "${user.name}" on ${new Date().toISOString().slice(0, 10)}.
+Message: """${message}"""
+Return JSON with intent (expense/payment/debt/unknown), payerName (use "${user.name}" for "I"/"me"), amount (number or null), description, date (YYYY-MM-DD or null), currency (PHP if pesos shown else null), category, confidence, uncertainFields, warnings. Never invent missing fields.`;
+      const { text, model } = await callGemini(env, [{ text: prompt }], { schema: CHAT_SCHEMA, jsonMode: true });
+      const data = validateParsedChatResponse(parseJsonSafe(text), user.name);
+      return json({ success: true, data, meta: { model, requiresReview: true } });
+    } catch (e: unknown) {
+      if (typeof e === "object" && e !== null && "status" in e && "code" in e && "message" in e) {
+        const err = e as { status: number; code: string; message: string };
+        return apiError(err.status, err.code, err.message, { canRetry: true, canUseManualEntry: true });
+      }
+      return apiError(502, "INVALID_AI_RESPONSE", "Could not parse chat message.", { canRetry: true, canUseManualEntry: true });
+    }
+  }
+
+  if (method === "POST" && path === "/api/ai/scan-payment-proof") {
+    if (!cfg) return apiError(503, "ROOM_CHECK_UNAVAILABLE", "Database unavailable.", { canRetry: true, canUseManualEntry: true });
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    let form: FormData;
+    try { form = await request.formData(); } catch { return apiError(400, "UPLOAD_FAILED", "Invalid upload."); }
+    const roomId = String(form.get("roomId") || url.searchParams.get("roomId") || "").trim();
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const fileEntry = form.get("proof");
+    if (!fileEntry || typeof fileEntry === "string") return apiError(400, "MISSING_IMAGE", "No payment proof uploaded.");
+    const buffer = Buffer.from(await fileEntry.arrayBuffer());
+    const mime = detectMimeAndValidate(buffer, fileEntry.type || "");
+    if (typeof mime !== "string") return apiError(mime.status, mime.code, mime.message, { canRetry: true, canUseManualEntry: true });
+    const proofHash = sha256Hex(buffer.toString("base64"));
+
+    try {
+      const { text, model } = await callGemini(env, [{ text: PROOF_PROMPT }, { inlineData: { mimeType: mime, data: buffer.toString("base64") } }], { schema: PROOF_SCHEMA, jsonMode: true });
+      const data = validatePaymentProofResponse(parseJsonSafe(text), proofHash);
+      if (data.referenceNumber) {
+        const dup = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&room_id=eq.${encodeURIComponent(roomId)}&reference_number=ilike.${encodeURIComponent(data.referenceNumber)}&limit=1`);
+        if (dup.ok && dup.data?.length) {
           data.possibleDuplicate = true;
-          const dupMsg = "An expense with the same merchant and total amount already exists in this group room.";
-          if (!data.warnings.includes(dupMsg)) data.warnings.push(dupMsg);
+          data.warnings.push("A payment with this reference number already exists in this group.");
         }
       }
-      return json({ success: true, data, meta: { model, requiresReview: true } });
-    } catch (err: unknown) {
-      if (typeof err === "object" && err !== null && "status" in err && "code" in err && "message" in err) {
-        const e = err as { status: number; code: string; message: string };
-        return apiError(e.status, e.code, e.message, { canRetry: true, canUseManualEntry: true });
+      return json({ success: true, data, meta: { model, requiresReview: true, requiresTreasurerApproval: true } });
+    } catch (e: unknown) {
+      if (typeof e === "object" && e !== null && "status" in e && "code" in e && "message" in e) {
+        const err = e as { status: number; code: string; message: string };
+        return apiError(err.status, err.code, err.message, { canRetry: true, canUseManualEntry: true });
       }
-      if (err instanceof InvalidGeminiResponseError) return apiError(502, "INVALID_AI_RESPONSE", "The AI service returned an unreadable response.", { canRetry: true, canUseManualEntry: true });
-      if (err instanceof UnreadableReceiptError) return apiError(422, "UNREADABLE_RECEIPT", err.message, { canRetry: true, canUseManualEntry: true });
-      return apiError(500, "RECEIPT_SCAN_FAILED", "An unexpected error occurred while scanning the receipt.", { canRetry: true, canUseManualEntry: true });
+      if (e instanceof UnreadableReceiptError) return apiError(422, "UNREADABLE_PROOF", e.message, { canRetry: true, canUseManualEntry: true });
+      return apiError(502, "INVALID_AI_RESPONSE", "Could not analyze payment proof.", { canRetry: true, canUseManualEntry: true });
     }
+  }
+
+  if (method === "GET" && path === "/api/ai/group-summary") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const roomId = (url.searchParams.get("roomId") || "").trim();
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    const access = await getRoomAccess(cfg, user.id, roomId);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const [roomRes, memRes, expRes, payRes] = await Promise.all([
+      sbRest<Array<{ id: string; name: string }>>(cfg, `rooms?select=id,name&id=eq.${encodeURIComponent(roomId)}&limit=1`),
+      sbRest<Array<{ user_id: string; role: string }>>(cfg, `room_members?select=user_id,role&room_id=eq.${encodeURIComponent(roomId)}`),
+      sbRest<Array<{ id: string; title: string; total_amount: number; paid_by: string | null; splits: unknown; created_at: string; expense_date: string | null; category: string | null; confirmed_by: string | null; confirmed_at: string | null }>>(cfg, `expenses?select=id,title,total_amount,paid_by,splits,created_at,expense_date,category,confirmed_by,confirmed_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`),
+      sbRest<Array<{ id: string; expense_id: string | null; user_id: string | null; amount: number; status: string; created_at: string }>>(cfg, `payments?select=id,expense_id,user_id,amount,status,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`),
+    ]);
+    const room = roomRes.ok ? roomRes.data?.[0] : null;
+    if (!room) return apiError(404, "ROOM_NOT_FOUND", "Group not found.");
+
+    const uids = Array.from(new Set([...(memRes.data ?? []).map((m) => m.user_id), ...(expRes.data ?? []).map((e) => e.paid_by).filter((v): v is string => Boolean(v))]));
+    let names = new Map<string, string>();
+    if (uids.length > 0) {
+      const inF = `in.(${uids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
+      const uRes = await sbRest<Array<{ id: string; name: string }>>(cfg, `users?select=id,name&id=${encodeURIComponent(inF)}`);
+      if (uRes.ok && uRes.data) names = new Map(uRes.data.map((u) => [u.id, u.name]));
+    }
+    const roleMap = new Map((memRes.data ?? []).map((m) => [m.user_id, m.role || "member"]));
+    const computed = computeGroupFinancialSummary({
+      roomId: room.id,
+      roomName: room.name,
+      members: uids.map((uid) => ({ userId: uid, name: names.get(uid) || "Member", role: roleMap.get(uid) || "member" })),
+      expenses: (expRes.data ?? []).map((e) => ({ ...e, total_amount: Number(e.total_amount) })),
+      payments: (payRes.data ?? []).map((p) => ({ ...p, amount: Number(p.amount) })),
+    });
+
+    if (url.searchParams.get("includeAi") !== "false") {
+      try {
+        const prompt = `Write a friendly 3-4 sentence plain-text summary of this verified AmbagUp group ledger. Use ONLY these exact numbers (format PHP with ₱): ${JSON.stringify({ room: computed.roomName, overview: computed.overview, topExpenses: computed.recentExpenses.slice(0, 5), members: computed.members })}`;
+        const { text } = await callGemini(env, [{ text: prompt }], { jsonMode: false });
+        computed.aiSummary = text.trim().slice(0, 1200);
+        computed.aiAvailable = true;
+      } catch {
+        computed.aiSummary = null;
+        computed.aiAvailable = false;
+        computed.aiNotice = "AI explanation is temporarily unavailable. All figures above are verified from Supabase.";
+      }
+    }
+
+    return json({ success: true, data: computed, meta: { source: "supabase_verified", role: access.role ?? "member" } });
   }
 
   return json({ error: "API route not found." }, 404);
@@ -715,7 +1279,7 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
-      return handleApi(request, env, url).catch(() => json({ error: "Service unavailable." }, 503));
+      return handleApi(request, env, url);
     }
     return env.ASSETS.fetch(request);
   },

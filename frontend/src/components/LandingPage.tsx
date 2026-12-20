@@ -302,7 +302,8 @@ export default function LandingPage() {
   useEffect(() => {
     try {
       setUser(JSON.parse(localStorage.getItem("ambagup_user") || "null"));
-      if (new URLSearchParams(location.search).get("login") === "1") setModal("auth");
+      const params = new URLSearchParams(location.search);
+      if (params.get("login") === "1" || params.has("recovery_token")) setModal("auth");
     } catch { /* No stored session. */ }
   }, []);
 
@@ -320,6 +321,7 @@ export default function LandingPage() {
             <a href="#split">How it works</a>
             {user && <a href="/dashboard">Dashboard</a>}
             {user ? <button onClick={() => {
+              fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
               setUser(null);
               localStorage.removeItem("ambagup_user");
               localStorage.removeItem("ambagup_token");

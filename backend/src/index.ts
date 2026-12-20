@@ -10,7 +10,9 @@ import authRouter from "./routes/auth";
 import aiRouter from "./routes/ai";
 import expensesRouter from "./routes/expenses";
 import paymentsRouter from "./routes/payments";
+import roomsRouter from "./routes/rooms";
 import { isSupabaseConfigured } from "./lib/supabase";
+import { isEmailProviderConfigured } from "./services/emailService";
 
 dotenv.config();
 
@@ -26,6 +28,7 @@ app.use("/api/auth", google, authRouter);
 app.use("/api/ai", aiRouter);
 app.use("/api/expenses", expensesRouter);
 app.use("/api/payments", paymentsRouter);
+app.use("/api/rooms", roomsRouter);
 app.get("/api/dashboard", dashboard);
 app.post("/api/groups", createGroup);
 
@@ -79,6 +82,7 @@ app.get("/api/health", (_req, res) => {
     status: "ok",
     service: "ambagup-backend",
     supabaseConfigured: isSupabaseConfigured,
+    emailConfigured: isEmailProviderConfigured(),
     geminiConfigured: Boolean(geminiKey && geminiKey !== "your_api_key_here"),
     timestamp: new Date().toISOString(),
   });

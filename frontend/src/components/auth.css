@@ -88,7 +88,7 @@
 }
 .foil-title span { display: block; }
 .foil-title.register { font-size: 32cqw; }
-.foil-title.forgot, .foil-title.reset { font-size: 26cqw; }
+.foil-title.forgot, .foil-title.verify, .foil-title.reset { font-size: 26cqw; }
 .foil-code {
   padding: 13px;
   background: #ffffff50;
@@ -185,6 +185,20 @@
 .auth-colors { display: flex; align-items: center; gap: 9px; font-size: 14px; }
 .auth-colors button { width: 25px; height: 25px; border-radius: 50%; display: grid; place-items: center; color: #111; }
 .auth-colors button[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: 2px; }
+.auth-pw-rules {
+  list-style: none;
+  padding: 10px 12px;
+  margin: 0;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  font-size: 12.5px;
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+}
+.auth-pw-rules li { display: flex; align-items: center; gap: 6px; }
+.auth-pw-rules li[data-ok=true] { color: var(--ink); font-weight: 700; }
+.auth-recovery-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .auth-pass[data-success=true] .auth-foil { animation: tear-left .65s .48s ease-in both; }
 .auth-pass[data-success=true] .auth-panel { animation: tear-right .65s .48s ease-in both; }
 .auth-pass[data-success=true] .auth-tools { visibility: hidden; }
@@ -230,7 +244,7 @@
   }
   .auth-foil::after { inset: auto 0 -4px; height: 10px; width: auto; background-size: 16px 10px; }
   .auth-foil .wordmark { font-size: 7.8cqw; }
-  .foil-title, .foil-title.register, .foil-title.forgot, .foil-title.reset { font-size: 8cqw; letter-spacing: -.02em; }
+  .foil-title, .foil-title.register, .foil-title.forgot, .foil-title.verify, .foil-title.reset { font-size: 8cqw; letter-spacing: -.02em; }
   .foil-code { display: none; }
   .auth-panel { padding: 24px 6%; }
   .auth-panel fieldset { width: 100%; }

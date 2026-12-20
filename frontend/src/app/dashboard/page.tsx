@@ -27,8 +27,8 @@ const sample: Account = { name: "Jules", groups: [
   { id: "class", name: "Class fund", biome: "class", members: 28, balance: 0, expenses: [] },
 ] };
 
-const tabs = ["Overview", "Groups", "Activity"];
-const icons = [LayoutGrid, Users, ReceiptText];
+const tabs = ["Overview", "Groups", "Chat", "Activity"];
+const icons = [LayoutGrid, Users, MessageSquareText, ReceiptText];
 const status = (n: number | null) => n === null ? "Needs review" : n < 0 ? "You owe" : n > 0 ? "You're owed" : "Settled";
 const money = (n: number) => "₱" + Math.abs(n).toLocaleString("en-PH", { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
 
@@ -48,8 +48,9 @@ export default function Dashboard() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [group, setGroup] = useState<Group>();
-  const [roomTab, setRoomTab] = useState<"expenses" | "chat" | "repayments" | "summary">("expenses");
-  const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual" }>({ open: false, mode: "scan" });
+  const [chatGroupId, setChatGroupId] = useState<string>("");
+  const [roomTab, setRoomTab] = useState<"expenses" | "repayments" | "summary">("expenses");
+  const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual"; roomId?: string; roomName?: string }>({ open: false, mode: "scan" });
   const [newGroupMode, setNewGroupMode] = useState<"create" | "join">("create");
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupGoal, setNewGroupGoal] = useState("");
@@ -438,6 +439,12 @@ export default function Dashboard() {
     setExpenseActionError("");
     dialog.current?.showModal();
   };
+  const openGroupChat = (g: Group) => {
+    setChatGroupId(g.id);
+    dialog.current?.close();
+    navigate(2);
+  };
+  const activeChatGroup = groups.find(g => g.id === chatGroupId) ?? groups[0];
   const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
     const Icon = icons[i];
     return <button key={label} aria-current={tab === i ? "page" : undefined} onClick={() => {
@@ -604,8 +611,56 @@ export default function Dashboard() {
         </section>
         {uncertain && <p>Totals are unavailable until the splits and payments marked for review are confirmed.</p>}
       </>}
+      {tab === 2 ? (
+        <section className="dash-chat-section" aria-label="Group Chat">
+          {groups.length === 0 ? (
+            <p>No groups yet. Click <b>+ New group</b> to create one or join with an invite code so you can start chatting.</p>
+          ) : (
+            <div className="dash-chat-shell">
+              <aside className="dash-chat-sidebar" aria-label="Choose a group chat">
+                <div className="dash-chat-sidebar-head">Your group chats</div>
+                {groups.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className="dash-chat-group-btn"
+                    aria-current={activeChatGroup?.id === g.id ? "true" : undefined}
+                    onClick={() => setChatGroupId(g.id)}
+                  >
+                    <span className={"dash-chat-group-dot " + g.biome} />
+                    <span className="dash-chat-group-info">
+                      <span>{g.name}</span>
+                      <small>{g.members} {g.members === 1 ? "member" : "members"}</small>
+                    </span>
+                  </button>
+                ))}
+              </aside>
+              <div className="dash-chat-main">
+                {activeChatGroup && (
+                  <GroupAiChatPanel
+                    key={activeChatGroup.id}
+                    roomId={activeChatGroup.id}
+                    roomName={activeChatGroup.name}
+                    demo={demo}
+                    fullHeight
+                    onConfirmExpense={handleConfirmExpense}
+                    onSwitchToManualExpense={() =>
+                      setScanModal({
+                        open: true,
+                        mode: "manual",
+                        roomId: activeChatGroup.id,
+                        roomName: activeChatGroup.name,
+                      })
+                    }
+                  />
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      ) : (
       <div className={tab === 0 ? "panels" : "single"}>
-        {tab !== 2 && <section>
+        {tab !== 3 && <section>
           <div className="sectionTitle"><h2>{tab ? "Groups" : "Your groups"} <sup>{filtered.length}</sup></h2>
             <label><Search /><input type="search" placeholder="Find a group" aria-label="Find a group" value={query} onChange={e => setQuery(e.target.value)} /></label>
           </div>
@@ -624,11 +679,12 @@ export default function Dashboard() {
         </section>}
         {tab !== 1 && <section>
           <div className="sectionTitle"><h2>{tab ? "All expenses" : "Recent activity"}</h2>
-            {!tab && activity.length > 0 && <button onClick={() => navigate(2)}>View all <ArrowRight /></button>}
+            {!tab && activity.length > 0 && <button onClick={() => navigate(3)}>View all <ArrowRight /></button>}
           </div>
           {activity.length ? entries(tab ? activity : activity.slice(0, 4)) : <p>No shared expenses yet.</p>}
         </section>}
       </div>
+      )}
     </div>
     <dialog ref={dialog} className="group-room-dialog" aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
       {group && <article>
@@ -659,24 +715,24 @@ export default function Dashboard() {
             <button type="button" role="tab" aria-selected={roomTab === "expenses"} onClick={() => setRoomTab("expenses")}>
               <ReceiptText size={15} />Expenses
             </button>
-            <button type="button" role="tab" aria-selected={roomTab === "chat"} onClick={() => setRoomTab("chat")}>
-              <MessageSquareText size={15} />Chat
-            </button>
             <button type="button" role="tab" aria-selected={roomTab === "repayments"} onClick={() => setRoomTab("repayments")}>
               <ShieldCheck size={15} />Repayments
             </button>
             <button type="button" role="tab" aria-selected={roomTab === "summary"} onClick={() => setRoomTab("summary")}>
               <BarChart3 size={15} />Summary
             </button>
+            <button type="button" onClick={() => openGroupChat(group)}>
+              <MessageSquareText size={15} />Open Chat
+            </button>
           </div>
 
           {roomTab === "expenses" && (
             <>
               <div className="ledger-actions">
-                <button type="button" className="ledger-scan-btn" onClick={() => setScanModal({ open: true, mode: "scan" })}>
+                <button type="button" className="ledger-scan-btn" onClick={() => setScanModal({ open: true, mode: "scan", roomId: group.id, roomName: group.name })}>
                   <ScanLine />Scan Receipt
                 </button>
-                <button type="button" className="ledger-manual-btn" onClick={() => setScanModal({ open: true, mode: "manual" })}>
+                <button type="button" className="ledger-manual-btn" onClick={() => setScanModal({ open: true, mode: "manual", roomId: group.id, roomName: group.name })}>
                   <Plus />Add expense
                 </button>
               </div>
@@ -686,16 +742,6 @@ export default function Dashboard() {
                 {entries(group.expenses, true)}
               </> : <p>No expenses yet.</p>}
             </>
-          )}
-
-          {roomTab === "chat" && (
-            <GroupAiChatPanel
-              roomId={group.id}
-              roomName={group.name}
-              demo={demo}
-              onConfirmExpense={handleConfirmExpense}
-              onSwitchToManualExpense={() => setScanModal({ open: true, mode: "manual" })}
-            />
           )}
 
           {roomTab === "repayments" && (
@@ -793,12 +839,12 @@ export default function Dashboard() {
         )}
       </div>
     </dialog>
-    {group && (
+    {(scanModal.roomId || group) && (
       <ReceiptScanModal
         isOpen={scanModal.open}
         initialMode={scanModal.mode}
-        roomId={group.id}
-        roomName={group.name}
+        roomId={scanModal.roomId || group!.id}
+        roomName={scanModal.roomName || group!.name}
         demo={demo}
         onClose={() => setScanModal(prev => ({ ...prev, open: false }))}
         onConfirmExpense={handleConfirmExpense}

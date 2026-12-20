@@ -45,6 +45,7 @@ interface GroupAiChatPanelProps {
   roomId: string;
   roomName?: string;
   demo?: boolean;
+  fullHeight?: boolean;
   onConfirmExpense: (payload: ConfirmedExpensePayload) => Promise<void>;
   onSwitchToManualExpense: () => void;
 }
@@ -93,6 +94,7 @@ export default function GroupAiChatPanel({
   roomId,
   roomName,
   demo = false,
+  fullHeight = false,
   onConfirmExpense,
   onSwitchToManualExpense,
 }: GroupAiChatPanelProps) {
@@ -429,8 +431,8 @@ export default function GroupAiChatPanel({
   const isUncertain = (field: string) => Boolean(draft?.uncertainFields.includes(field));
 
   return (
-    <div className="gai-panel">
-      <div className="gai-card">
+    <div className={`gai-panel ${fullHeight ? "gai-panel-full" : ""}`}>
+      <div className={`gai-card ${fullHeight ? "gai-card-full" : ""}`}>
         <div className="gai-row-between">
           <div className="rscan-alert-head">
             <MessageSquareText size={17} />
@@ -440,14 +442,14 @@ export default function GroupAiChatPanel({
           <small>Type @AmbagAI or click Ask AI</small>
         </div>
 
-        <div className="gchat-feed" role="log" aria-live="polite" aria-label="Group chat messages">
+        <div className={`gchat-feed ${fullHeight ? "gchat-feed-full" : ""}`} role="log" aria-live="polite" aria-label="Group chat messages">
           {loadingChat ? (
             <div className="gchat-empty">
               <Loader2 size={16} className="rscan-spin" /> Loading group chat…
             </div>
           ) : messages.length === 0 ? (
             <div className="gchat-empty">
-              No messages yet. Chat with your group or ask <strong>@AmbagAI</strong> about balances, splits, or expenses!
+              No messages yet. Chat with your group or ask <span className="gchat-sender">@AmbagAI</span> about balances, splits, or expenses!
             </div>
           ) : (
             messages.map((msg) => {
@@ -456,7 +458,7 @@ export default function GroupAiChatPanel({
                 <div key={msg.id} className={`gchat-msg ${msg.mine ? "mine" : ""} ${isAi ? "ai" : ""}`}>
                   <div className="gchat-meta">
                     {isAi && <Bot size={13} />}
-                    <strong>{msg.mine ? "You" : msg.senderName}</strong>
+                    <span className="gchat-sender">{msg.mine ? "You" : msg.senderName}</span>
                     {isAi && <span className="gchat-verified-tag">Gemini · Verified ledger</span>}
                     <span>
                       {new Date(msg.createdAt).toLocaleTimeString("en-PH", {
@@ -498,7 +500,7 @@ export default function GroupAiChatPanel({
             <div className="gchat-msg ai">
               <div className="gchat-meta">
                 <Bot size={13} />
-                <strong>AmbagAI</strong>
+                <span className="gchat-sender">AmbagAI</span>
               </div>
               <div className="gchat-bubble gchat-thinking">
                 <Loader2 size={14} className="rscan-spin" /> Reading verified group ledger &amp; thinking…

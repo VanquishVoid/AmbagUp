@@ -321,6 +321,54 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
     });
   }));
 
+  // PATCH /api/auth/me — Updates the signed-in user's display name and avatar color
+  router.patch("/me", handle(async (req, res) => {
+    const header = req.headers.authorization;
+    if (!header || !header.startsWith("Bearer ")) {
+      res.status(401).json({ error: "Missing authorization token." });
+      return;
+    }
+
+    const payload = verifySessionToken(header.slice(7));
+    if (!payload) {
+      res.status(401).json({ error: "Invalid or expired session token." });
+      return;
+    }
+
+    const { name, avatarColor } = req.body ?? {};
+    const cleanName = typeof name === "string" ? name.trim().slice(0, 40) : undefined;
+    const cleanColor = typeof avatarColor === "string" ? avatarColor.trim() : undefined;
+
+    if (cleanName !== undefined && cleanName.length === 0) {
+      res.status(400).json({ error: "Display name cannot be empty." });
+      return;
+    }
+    if (cleanColor !== undefined && !/^#[0-9a-fA-F]{6}$/.test(cleanColor)) {
+      res.status(400).json({ error: "Please select a valid avatar color." });
+      return;
+    }
+
+    const updated = await userRepository.updateProfile(payload.sub, {
+      ...(cleanName !== undefined ? { name: cleanName } : {}),
+      ...(cleanColor !== undefined ? { avatarColor: cleanColor } : {}),
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: "Account not found." });
+      return;
+    }
+
+    const token = signSessionToken({
+      sub: updated.id,
+      email: updated.email,
+      name: updated.name,
+      avatarColor: updated.avatarColor,
+      provider: updated.provider,
+    });
+
+    res.json({ success: true, user: toSafeUser(updated), token });
+  }));
+
   return router;
 }
 

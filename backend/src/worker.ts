@@ -755,6 +755,40 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     return user ? json({ user: toSafeUser(user) }) : json({ error: "Invalid or expired session token." }, 401);
   }
 
+  if (method === "PATCH" && path === "/api/auth/me") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const user = await authenticate(request, env, cfg);
+    if (!user) return json({ error: "Invalid or expired session token." }, 401);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const patch: Record<string, string> = {};
+    if (body.name !== undefined) {
+      const cleanName = typeof body.name === "string" ? body.name.trim().slice(0, 40) : "";
+      if (!cleanName) return json({ error: "Display name cannot be empty." }, 400);
+      patch.name = cleanName;
+    }
+    if (body.avatarColor !== undefined) {
+      const cleanColor = typeof body.avatarColor === "string" ? body.avatarColor.trim() : "";
+      if (!/^#[0-9a-fA-F]{6}$/.test(cleanColor)) return json({ error: "Please select a valid avatar color." }, 400);
+      patch.avatar_color = cleanColor;
+    }
+    let updated = user;
+    if (Object.keys(patch).length > 0) {
+      const upd = await sbRest<DbUserRow[]>(
+        cfg,
+        `users?id=eq.${encodeURIComponent(user.id)}&select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at`,
+        { method: "PATCH", prefer: "return=representation", body: patch }
+      );
+      if (!upd.ok || !upd.data?.[0]) return json({ error: "Could not update profile." }, 500);
+      updated = upd.data[0];
+    }
+    const safe = toSafeUser(updated);
+    return json({
+      success: true,
+      user: safe,
+      token: signToken(env, { sub: updated.id, email: updated.email, name: updated.name, avatarColor: updated.avatar_color, provider: updated.provider }),
+    });
+  }
+
   // Password Recovery routes
   if (method === "POST" && path === "/api/auth/forgot-password") {
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
@@ -915,8 +949,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const mem = await sbRest<Array<{ room_id: string; role: string }>>(cfg, `room_members?select=room_id,role&user_id=eq.${encodeURIComponent(user.id)}`);
       if (!mem.ok || !mem.data) throw new Error();
       const roleByRoom = new Map(mem.data.map((m) => [m.room_id, m.role]));
+      const profile = toSafeUser(user);
       const ids = mem.data.map((m) => m.room_id);
-      if (!ids.length) return json({ name: user.name, groups: [] });
+      if (!ids.length) return json({ name: user.name, profile, groups: [] });
 
       const inFilter = `in.(${ids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
       const [roomsRes, membersRes, expensesRes, paymentsRes] = await Promise.all([
@@ -938,6 +973,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
       return json({
         name: user.name,
+        profile,
         groups: (roomsRes.data ?? []).map((room) => {
           const entries = roomExp.get(room.id) ?? [];
           const role = roleByRoom.get(room.id) ?? "member";

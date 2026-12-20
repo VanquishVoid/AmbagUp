@@ -12,9 +12,38 @@ import "./dashboard.css";
 
 type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean; canEdit?: boolean };
 type Group = { id: string; name: string; biome: string; inviteCode?: string | null; targetAmount?: number; members: number; balance: number | null; expenses: Expense[] };
-type Account = { name: string; groups: Group[] };
+type Profile = { id: string; name: string; email: string; avatarColor: string; avatarUrl?: string | null; provider: string; createdAt?: string };
+type Account = { name: string; profile?: Profile; groups: Group[] };
 
-const sample: Account = { name: "Jules", groups: [
+const PROFILE_COLORS = [
+  { label: "Lime", value: "#ceff00" },
+  { label: "Sky", value: "#38bdf8" },
+  { label: "Gold", value: "#fbbf24" },
+  { label: "Mint", value: "#4ade80" },
+  { label: "Pink", value: "#f472b6" },
+  { label: "Violet", value: "#a78bfa" },
+  { label: "Orange", value: "#fb923c" },
+];
+
+const PROVIDER_BADGE: Record<string, string> = {
+  google: "Google",
+  discord: "Discord",
+  facebook: "Facebook",
+  local: "Email & Password",
+};
+
+const sample: Account = {
+  name: "Jules",
+  profile: {
+    id: "demo-jules",
+    name: "Jules",
+    email: "jules@ambagup.demo",
+    avatarColor: "#ceff00",
+    avatarUrl: null,
+    provider: "local",
+    createdAt: "2026-12-01T00:00:00Z",
+  },
+  groups: [
   { id: "cebu", name: "Cebu weekend", biome: "beach", members: 4, balance: -840, expenses: [
     { id: "demo-1", title: "Island hopping", amount: 2400, date: "2026-12-17", canEdit: true },
     { id: "demo-2", title: "Food & drinks", amount: 4560, date: "2026-12-16", canEdit: true },
@@ -63,8 +92,14 @@ export default function Dashboard() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [expenseBusy, setExpenseBusy] = useState(false);
   const [expenseActionError, setExpenseActionError] = useState("");
+  const [profileName, setProfileName] = useState("");
+  const [profileColor, setProfileColor] = useState("#ceff00");
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [profileSaved, setProfileSaved] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
+  const profileDialog = useRef<HTMLDialogElement>(null);
 
   async function refreshDashboard(selectedGroupId?: string) {
     const token = localStorage.getItem("ambagup_token");
@@ -88,6 +123,96 @@ export default function Dashboard() {
     setNewGroupMode(mode);
     setNewGroupError("");
     createDialog.current?.showModal();
+  }
+
+  function openProfileDialog() {
+    let cachedUser: Partial<Profile> | null = null;
+    try {
+      const raw = localStorage.getItem("ambagup_user");
+      if (raw) cachedUser = JSON.parse(raw);
+    } catch {}
+    const currentName = account?.profile?.name || cachedUser?.name || account?.name || "";
+    const currentColor = account?.profile?.avatarColor || cachedUser?.avatarColor || "#ceff00";
+    setProfileName(currentName);
+    setProfileColor(currentColor);
+    setProfileError("");
+    setProfileSaved("");
+    profileDialog.current?.showModal();
+  }
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (profileBusy) return;
+    const cleanName = profileName.trim().slice(0, 40);
+    if (!cleanName) {
+      setProfileError("Display name cannot be empty.");
+      return;
+    }
+    setProfileError("");
+    setProfileSaved("");
+
+    if (demo) {
+      setAccount(prev =>
+        prev
+          ? {
+              ...prev,
+              name: cleanName,
+              profile: prev.profile
+                ? { ...prev.profile, name: cleanName, avatarColor: profileColor }
+                : undefined,
+            }
+          : prev
+      );
+      setProfileSaved("Profile updated (demo mode).");
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) {
+      setProfileError("Your session expired. Please sign in again.");
+      return;
+    }
+
+    setProfileBusy(true);
+    try {
+      const res = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({ name: cleanName, avatarColor: profileColor }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.user) {
+        setProfileError(data?.error || "Could not update profile. Please try again.");
+        return;
+      }
+      if (data.token) localStorage.setItem("ambagup_token", data.token);
+      localStorage.setItem("ambagup_user", JSON.stringify(data.user));
+      setAccount(prev =>
+        prev
+          ? {
+              ...prev,
+              name: data.user.name,
+              profile: {
+                id: data.user.id,
+                name: data.user.name,
+                email: data.user.email,
+                avatarColor: data.user.avatarColor,
+                avatarUrl: data.user.avatarUrl ?? null,
+                provider: data.user.provider,
+                createdAt: data.user.createdAt,
+              },
+            }
+          : prev
+      );
+      setProfileSaved("Profile saved!");
+    } catch {
+      setProfileError("Network error while saving profile.");
+    } finally {
+      setProfileBusy(false);
+    }
   }
 
   async function handleCreateGroup(e: React.FormEvent) {
@@ -410,7 +535,9 @@ export default function Dashboard() {
       <a href="/dashboard?demo=1">Explore sample dashboard</a></>}
   </div></main>;
 
-  const { groups, name } = account;
+  const { groups, name, profile } = account;
+  const avatarBg = profile?.avatarColor || undefined;
+  const avatarInitial = (profile?.name || name || "A").slice(0, 1).toUpperCase();
   const display = (n: number) => hidden ? "₱•••" : money(n);
   const uncertain = groups.some(g => g.balance === null);
   const totals = [-1, 1].map(direction => {
@@ -584,7 +711,20 @@ export default function Dashboard() {
       <button aria-label="Switch theme" onClick={() => {
         localStorage.setItem("ambagup_theme", dark ? "light" : "dark"); setDark(!dark);
       }}>{dark ? <Sun /> : <Moon />}</button>
-      <span className="initial">{name.slice(0,1)}</span>
+      <button
+        type="button"
+        className="initial"
+        aria-label="Open profile"
+        title="Profile & settings"
+        style={avatarBg ? { background: avatarBg } : undefined}
+        onClick={openProfileDialog}
+      >
+        {profile?.avatarUrl ? (
+          <img src={profile.avatarUrl} alt={name} className="initial-img" />
+        ) : (
+          avatarInitial
+        )}
+      </button>
       {demo ? <a className="exit" href="/">Exit demo</a> : <button aria-label="Sign out" onClick={logout}><LogOut /></button>}
     </div></header>
     <div className="wrap board" key={tab}>
@@ -837,6 +977,92 @@ export default function Dashboard() {
             </button>
           </form>
         )}
+      </div>
+    </dialog>
+    <dialog ref={profileDialog} className="profile-dialog" aria-labelledby="profile-title" onClick={e => { if (e.target === profileDialog.current) profileDialog.current.close(); }}>
+      <div className="create-group-body">
+        <div className="create-group-head">
+          <h2 id="profile-title">Your profile</h2>
+          <button type="button" className="create-close" aria-label="Close" onClick={() => profileDialog.current?.close()}><X /></button>
+        </div>
+        <div className="profile-hero">
+          <div className="profile-avatar-lg" style={{ background: profileColor || "#ceff00" }}>
+            {profile?.avatarUrl ? (
+              <img src={profile.avatarUrl} alt={profileName || name} />
+            ) : (
+              (profileName || name || "A").slice(0, 1).toUpperCase()
+            )}
+          </div>
+          <div className="profile-hero-info">
+            <div className="profile-name-preview">{profileName.trim() || name}</div>
+            {profile?.email && !profile.email.endsWith("@oauth.ambagup.invalid") && (
+              <small>{profile.email}</small>
+            )}
+            <div className="profile-badges">
+              <span className="profile-pill">{PROVIDER_BADGE[profile?.provider || "local"] || profile?.provider || "Account"}</span>
+              {profile?.createdAt && (
+                <span className="profile-pill muted">
+                  Joined {new Date(profile.createdAt).toLocaleDateString("en-PH", { month: "short", year: "numeric" })}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="profile-stats">
+          <div>
+            <small>Groups</small>
+            <b>{groups.length}</b>
+          </div>
+          <div>
+            <small>Expenses</small>
+            <b>{activity.length}</b>
+          </div>
+        </div>
+        <form className="create-group-form" onSubmit={handleSaveProfile}>
+          <div className="cg-field">
+            <span>Display name</span>
+            <input
+              type="text"
+              required
+              maxLength={40}
+              placeholder="Your name or nickname"
+              value={profileName}
+              onChange={e => setProfileName(e.target.value)}
+            />
+          </div>
+          <div className="cg-field">
+            <span>Avatar color</span>
+            <div className="profile-colors">
+              {PROFILE_COLORS.map(c => (
+                <button
+                  key={c.value}
+                  type="button"
+                  className="profile-swatch"
+                  aria-label={c.label}
+                  aria-pressed={profileColor.toLowerCase() === c.value.toLowerCase()}
+                  style={{ background: c.value }}
+                  onClick={() => setProfileColor(c.value)}
+                >
+                  {profileColor.toLowerCase() === c.value.toLowerCase() && <Check size={14} />}
+                </button>
+              ))}
+            </div>
+          </div>
+          {profileError && <p className="cg-error" role="alert">{profileError}</p>}
+          {profileSaved && <p className="profile-saved" role="status">{profileSaved}</p>}
+          <div className="profile-actions">
+            <button type="submit" className="cg-submit" disabled={profileBusy}>
+              {profileBusy ? "Saving…" : "Save changes"}
+            </button>
+            {demo ? (
+              <a className="profile-signout" href="/">Exit demo</a>
+            ) : (
+              <button type="button" className="profile-signout" onClick={logout}>
+                <LogOut size={15} /> Sign out
+              </button>
+            )}
+          </div>
+        </form>
       </div>
     </dialog>
     {(scanModal.roomId || group) && (

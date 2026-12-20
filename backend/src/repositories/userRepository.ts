@@ -151,6 +151,42 @@ export const userRepository = {
     }
   },
 
+  async updateProfile(
+    id: string,
+    updates: { name?: string; avatarColor?: string }
+  ): Promise<UserRecord | null> {
+    const patch: Record<string, string> = {};
+    if (typeof updates.name === "string" && updates.name.trim()) {
+      patch.name = updates.name.trim().slice(0, 40);
+    }
+    if (typeof updates.avatarColor === "string" && /^#[0-9a-fA-F]{6}$/.test(updates.avatarColor.trim())) {
+      patch.avatar_color = updates.avatarColor.trim();
+    }
+    if (Object.keys(patch).length === 0) {
+      return this.findById(id);
+    }
+
+    if (supabaseAdmin) {
+      const { data, error } = await supabaseAdmin
+        .from("users")
+        .update(patch)
+        .eq("id", id)
+        .select(USER_SELECT)
+        .maybeSingle<DbUserRow>();
+
+      if (error) {
+        throw new Error(`Supabase updateProfile failed: ${error.message}`);
+      }
+      return data ? mapRowToUser(data) : null;
+    }
+
+    const existing = usersById.get(id);
+    if (!existing) return null;
+    if (patch.name) existing.name = patch.name;
+    if (patch.avatar_color) existing.avatarColor = patch.avatar_color;
+    return { ...existing };
+  },
+
   async updatePassword(email: string, newPasswordHash: string): Promise<boolean> {
     const normalizedEmail = email.toLowerCase();
 

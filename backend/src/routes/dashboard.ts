@@ -74,7 +74,16 @@ export default async function dashboard(req: Request, res: Response) {
       return;
     }
     const db = supabaseAdmin;
-    const empty = { name: user.name, groups: [] };
+    const profile = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      avatarColor: user.avatarColor,
+      avatarUrl: user.avatarUrl ?? null,
+      provider: user.provider,
+      createdAt: user.createdAt,
+    };
+    const empty = { name: user.name, profile, groups: [] };
     if (!db) {
       res.json(empty);
       return;
@@ -96,7 +105,7 @@ export default async function dashboard(req: Request, res: Response) {
     const roomExpenses = byRoom(expenses);
     const roomMembers = byRoom(members);
     const roomPayments = byRoom(payments);
-    res.json({ name: user.name, groups: rooms.map(room => {
+    res.json({ name: user.name, profile, groups: rooms.map(room => {
       const entries = roomExpenses.get(room.id) ?? [];
       const userRole = roleByRoom.get(room.id) ?? "member";
       const isManager = userRole === "owner" || userRole === "treasurer";

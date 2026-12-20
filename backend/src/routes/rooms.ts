@@ -71,9 +71,17 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res: Response) =
     });
 
     if (memberErr) {
-      await db.from("rooms").delete().eq("id", room.id);
-      sendApiError(res, 500, "ROOM_MEMBER_CREATE_FAILED", "Could not register group ownership. Please try again.");
-      return;
+      const membership = { room_id: room.id, user_id: user.id };
+      const existing = await db.from("room_members").select("user_id").match(membership).maybeSingle();
+      if (existing.error) {
+        sendApiError(res, 503, "ROOM_CHECK_FAILED", "Refresh your groups before retrying.");
+        return;
+      }
+      if (!existing.data && (memberErr.code !== "23514" || (await db.from("room_members").insert(membership)).error)) {
+        await db.from("rooms").delete().eq("id", room.id).eq("created_by", user.id);
+        sendApiError(res, 500, "ROOM_MEMBER_CREATE_FAILED", "Could not register group ownership. Please try again.");
+        return;
+      }
     }
 
     res.status(201).json({

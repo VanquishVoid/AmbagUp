@@ -139,7 +139,7 @@ export default async function dashboard(req: Request, res: Response) {
       return;
     }
     const [rooms, members, expenses, payments] = await Promise.all([
-      db.from("rooms").select("id,name,biome,target_amount", exact).in("id", ids).order("updated_at", { ascending: false }).then(complete),
+      db.from("rooms").select("id,name,biome,target_amount,invite_code", exact).in("id", ids).order("updated_at", { ascending: false }).then(complete),
       db.from("room_members").select("room_id", exact).in("room_id", ids).then(complete),
       db.from("expenses").select("id,room_id,title,total_amount,splits,paid_by,created_at", exact).in("room_id", ids).order("created_at", { ascending: false }).then(complete),
       db.from("payments").select("room_id,expense_id,user_id,amount,status", exact).in("room_id", ids).then(complete),
@@ -150,7 +150,7 @@ export default async function dashboard(req: Request, res: Response) {
     res.json({ name: user.name, groups: rooms.map(room => {
       const entries = roomExpenses.get(room.id) ?? [];
       return {
-        ...room,
+        id: room.id, name: room.name, biome: room.biome, target_amount: room.target_amount, inviteCode: room.invite_code,
         members: roomMembers.get(room.id)?.length ?? 0,
         balance: balance(user.id, entries, roomPayments.get(room.id) ?? []),
         expenses: entries.map(item => ({

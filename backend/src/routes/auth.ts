@@ -55,6 +55,7 @@ function toSafeUser(user: UserRecord) {
     email: user.email,
     name: user.name,
     avatarColor: user.avatarColor,
+    avatarUrl: user.avatarUrl ?? null,
     provider: user.provider,
     createdAt: user.createdAt,
   };
@@ -302,9 +303,11 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       return;
     }
 
-    const user = await (recoveryRepo
-      ? recoveryRepo.findUserByEmail(payload.email)
-      : userRepository.findByEmail(payload.email));
+    const user =
+      (await (!recoveryRepo ? userRepository.findById(payload.sub) : Promise.resolve(null))) ??
+      (await (recoveryRepo
+        ? recoveryRepo.findUserByEmail(payload.email)
+        : userRepository.findByEmail(payload.email)));
     res.json({
       user: user
         ? toSafeUser(user)

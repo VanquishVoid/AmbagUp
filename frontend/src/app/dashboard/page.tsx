@@ -49,6 +49,8 @@ function NewGroup({ demo, close, created }: {
   const [name, setName] = useState("");
   const [biome, setBiome] = useState("beach");
   const [goal, setGoal] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [code, setCode] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => { modal.current?.showModal(); }, []);
@@ -56,12 +58,13 @@ function NewGroup({ demo, close, created }: {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (pending.current) return;
-    if (!name.trim()) return setError("Give your group a name.");
+    if (!joining && !name.trim()) return setError("Give your group a name.");
     const draft = { name: name.trim(), biome, target_amount: Number(goal) };
     pending.current = true;
     setSaving(true);
     setError("");
     try {
+      if (joining && demo) return setError("Sign in to join a real group.");
       if (demo) {
         created({ ...draft, id: crypto.randomUUID(), members: 1, expenses: [], balance: 0 });
         return;
@@ -73,6 +76,19 @@ function NewGroup({ demo, close, created }: {
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
       });
+      if (joining) {
+        const response = await post("/api/rooms/join", { inviteCode: code.trim().toUpperCase() });
+        const data = await response.json();
+        if (!response.ok || !data.room?.id) {
+          setError(data.error?.message || "Couldn’t join that group. Check the code.");
+          return;
+        }
+        const dashboard = await fetch("/api/dashboard", { headers: { Authorization: "Bearer " + token } });
+        const joined = dashboard.ok && (await dashboard.json()).groups.find((g: Group) => g.id === data.room.id);
+        if (!joined) return setError("You joined the group. Refresh the dashboard to load it.");
+        created(joined);
+        return;
+      }
       // Only a missing route permits a second POST. An interrupted save may have succeeded.
       let result = await post("/api/rooms", { name: draft.name, biome, targetAmount: draft.target_amount });
       if (result.status === 404) result = await post("/api/groups", draft);
@@ -103,8 +119,16 @@ function NewGroup({ demo, close, created }: {
         <button type="button" disabled={saving} aria-label="Close" onClick={close}><X /></button>
       </div>
       <fieldset className="ledger" disabled={saving}>
-        <small>{demo ? "Demo · Clears on reload" : "You’ll be the first member"}</small>
-        <h2 id="new-title">New group</h2>
+        <small>{demo ? "Demo · Clears on reload" : joining ? "Use your invitation" : "You’ll be the first member"}</small>
+        <h2 id="new-title">{joining ? "Join group" : "New group"}</h2>
+        {!demo && <div className="choices">
+          <button type="button" aria-pressed={!joining} onClick={() => { setJoining(false); setError(""); }}>Create new</button>
+          <button type="button" aria-pressed={joining} onClick={() => { setJoining(true); setError(""); }}>Join by code</button>
+        </div>}
+        {joining ? <label>Invite code
+          <input required autoFocus maxLength={12} pattern="[A-Za-z0-9]{4,12}" autoComplete="off"
+            value={code} onChange={e => setCode(e.target.value.trim().toUpperCase())} />
+        </label> : <>
         <label>Group name
           <input autoFocus required maxLength={60} placeholder="Cebu weekend" value={name}
             onChange={e => { setName(e.target.value); setError(""); }} />
@@ -118,7 +142,9 @@ function NewGroup({ demo, close, created }: {
             value={goal} onChange={e => setGoal(e.target.value)} />
         </label>
         {error && <p role="alert">{error}</p>}
-        <button className="action" type="submit">{saving ? "Creating…" : demo ? "Create sample group" : "Create group"} <ArrowRight /></button>
+        </>}
+        {joining && error && <p role="alert">{error}</p>}
+        <button className="action" type="submit">{saving ? "Please wait…" : joining ? "Join group" : demo ? "Create sample group" : "Create group"} <ArrowRight /></button>
       </fieldset>
     </form>
   </dialog>;
@@ -342,7 +368,7 @@ export default function Dashboard() {
       </div>
     </div>
     {creating && <NewGroup demo={demo} close={() => setCreating(false)} created={item => {
-      setAccount({ ...account, groups: [item, ...groups] });
+      setAccount({ ...account, groups: [item, ...groups.filter(g => g.id !== item.id)] });
       setCreating(false);
       navigate(1);
       open(item);
@@ -403,7 +429,8 @@ export default function Dashboard() {
                 <div>You paid <b>{display(paid / 100)}</b></div>
                 {demo && group.balance !== null && <div>Your share <b>{display((paid - Math.round(group.balance * 100)) / 100)}</b></div>}
                 {goal > 0 && <div>Fund goal <b>{display(goal)}</b></div>}
-                {group.inviteCode && <div>Invite code <b>{hidden ? "••••••" : group.inviteCode}</b></div>}
+                {group.inviteCode && <div>Invite code {hidden ? "••••••" :
+                  <input aria-label="Invite code" readOnly value={group.inviteCode} onFocus={e => e.target.select()} />}</div>}
                 {cebu && <div className="roomMembers">
                   {["Jules (you)", "Mika", "Bea", "Kai"].map(person => <span key={person}><i>{person[0]}</i>{person}</span>)}
                 </div>}

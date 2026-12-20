@@ -44,6 +44,7 @@ interface DbUserRow {
   email: string;
   name: string;
   avatar_color: string;
+  avatar_url?: string | null;
   provider: "local" | "google" | "discord" | "facebook";
   password_hash: string | null;
   created_at: string;
@@ -192,6 +193,21 @@ async function sbRest<T>(
   return { data: text ? (JSON.parse(text) as T) : null, ok: true, status: res.status };
 }
 
+async function canRepay(cfg: { url: string; secret: string }, room: string, expense: string | null, user: string | null, amount: number) {
+  if (!expense || !user || !(cents(amount) > 0)) return false;
+  const roomFilter = "room_id=eq." + encodeURIComponent(room);
+  const id = encodeURIComponent(expense);
+  const [bill, paid] = await Promise.all([
+    sbRest<Array<{ paid_by: string; splits: Record<string, number> }>>(cfg,
+      `expenses?select=paid_by,splits&${roomFilter}&id=eq.${id}&limit=1`),
+    sbRest<Array<{ amount: number }>>(cfg,
+      `payments?select=amount&${roomFilter}&expense_id=eq.${id}&user_id=eq.${encodeURIComponent(user)}&status=eq.verified`),
+  ]);
+  const entry = bill.data?.[0];
+  if (!entry?.paid_by || entry.paid_by === user || !paid.data) return false;
+  return paid.data.reduce((sum, p) => sum + cents(p.amount), cents(amount)) <= cents(entry.splits?.[user]);
+}
+
 function sha256Hex(v: string): string {
   return crypto.createHash("sha256").update(v).digest("hex");
 }
@@ -211,7 +227,7 @@ function verifyPassword(password: string, storedHash: string): boolean {
 }
 
 function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttl = 604800): string {
-  const secret = env.AUTH_SECRET?.trim() || "ambagup-dev-secret-change-in-production";
+  const secret = env.AUTH_SECRET!.trim();
   const full: SessionPayload = { ...payload, exp: Math.floor(Date.now() / 1000) + ttl };
   const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const b = Buffer.from(JSON.stringify(full)).toString("base64url");
@@ -220,7 +236,7 @@ function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttl = 6
 }
 
 function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
-  const secret = env.AUTH_SECRET?.trim() || "ambagup-dev-secret-change-in-production";
+  const secret = env.AUTH_SECRET!.trim();
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [h, b, s] = parts;
@@ -237,11 +253,16 @@ function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
 }
 
 function toSafeUser(row: DbUserRow) {
-  return { id: row.id, email: row.email, name: row.name, avatarColor: row.avatar_color, provider: row.provider, createdAt: row.created_at };
+  return { id: row.id, email: row.email, name: row.name, avatarColor: row.avatar_color, avatarUrl: row.avatar_url ?? null, provider: row.provider, createdAt: row.created_at };
+}
+
+async function findUserById(cfg: { url: string; secret: string }, id: string): Promise<DbUserRow | null> {
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
+  return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
 async function findUserByEmail(cfg: { url: string; secret: string }, email: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
@@ -250,7 +271,7 @@ async function authenticate(request: Request, env: WorkerEnv, cfg: { url: string
   if (!header?.startsWith("Bearer ")) return null;
   const session = verifyToken(env, header.slice(7));
   if (!session) return null;
-  const user = await findUserByEmail(cfg, session.email);
+  const user = (await findUserById(cfg, session.sub)) ?? (await findUserByEmail(cfg, session.email));
   return user && user.id === session.sub ? user : null;
 }
 
@@ -432,9 +453,41 @@ function parseJsonSafe(rawText: string): unknown {
   }
 }
 
-async function googleEnabled(url: string, pubKey: string): Promise<boolean> {
+type OAuthProvider = "google" | "discord" | "facebook";
+const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord", "facebook"];
+const OAUTH_META: Record<OAuthProvider, { label: string; color: string; scopes?: string }> = {
+  google: { label: "Google", color: "#ceff00" },
+  discord: { label: "Discord", color: "#5865f2", scopes: "identify email" },
+  facebook: { label: "Facebook", color: "#1877f2", scopes: "email public_profile" },
+};
+const PROVIDER_LABELS: Record<string, string> = {
+  local: "Email & Password",
+  google: "Google",
+  discord: "Discord",
+  facebook: "Facebook",
+};
+
+function sanitizeHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  if (!t || t.length > 500) return null;
+  try {
+    const u = new URL(t);
+    return u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getEnabledOAuthProviders(url: string, pubKey: string): Promise<Record<OAuthProvider, boolean>> {
   const res = await fetch(`${url}/auth/v1/settings`, { headers: { apikey: pubKey }, signal: AbortSignal.timeout(6000) });
-  return res.ok && ((await res.json()) as { external?: { google?: boolean } }).external?.google === true;
+  if (!res.ok) return { google: false, discord: false, facebook: false };
+  const ext = ((await res.json()) as { external?: Record<string, boolean> }).external ?? {};
+  return {
+    google: ext.google === true,
+    discord: ext.discord === true,
+    facebook: ext.facebook === true,
+  };
 }
 
 function escapeHtml(input: string): string {
@@ -530,74 +583,149 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
   // GET /api/trips
   if (method === "GET" && path === "/api/trips") {
-    if (cfg) {
-      const r = await sbRest<Array<{ id: string; name: string; biome: string; target_amount: number; current_amount: number }>>(
-        cfg,
-        "rooms?select=id,name,biome,target_amount,current_amount&order=created_at.asc&limit=20"
-      );
-      if (r.ok && r.data) {
-        return json({ trips: r.data.map((t) => ({ id: t.id, name: t.name, biome: t.biome, targetAmount: Number(t.target_amount), currentAmount: Number(t.current_amount) })) });
-      }
-    }
+    // Public landing data must never come from the private rooms table.
     return json({ trips: [] });
+  }
+
+  if (!env.AUTH_SECRET?.trim() || env.AUTH_SECRET === "ambagup-dev-secret-change-in-production") {
+    return json({ error: "Account service unavailable." }, 503);
   }
 
   // Auth routes
   if (method === "GET" && path === "/api/auth/providers") {
-    const isGoogle = Boolean(cfg && cfg.pub && (await googleEnabled(cfg.url, cfg.pub).catch(() => false)));
-    return json({ google: isGoogle }, 200, { "Cache-Control": "private, max-age=60" });
+    const providers =
+      cfg && cfg.pub
+        ? await getEnabledOAuthProviders(cfg.url, cfg.pub).catch(() => ({ google: false, discord: false, facebook: false }))
+        : { google: false, discord: false, facebook: false };
+    return json(providers, 200, { "Cache-Control": "private, max-age=60" });
   }
 
   if (method === "POST" && path === "/api/auth/logout") {
     return json({ success: true, message: "Signed out." });
   }
 
-  if (method === "POST" && path === "/api/auth/google") {
-    const unavailable = "Google sign-in isn’t enabled yet. Please use email.";
-    if (!cfg || !cfg.pub) return json({ error: unavailable }, 503);
+  const oauthMatch = method === "POST" ? path.match(/^\/api\/auth\/(?:(google)|oauth\/(google|discord|facebook))$/) : null;
+  if (oauthMatch) {
+    const provider = (oauthMatch[1] || oauthMatch[2]) as OAuthProvider;
+    const meta = OAUTH_META[provider];
+    const unavailable = `${meta.label} sign-in isn’t enabled yet. Please use email or another provider.`;
+    if (!cfg || !cfg.pub) return json({ error: unavailable, code: "PROVIDER_UNAVAILABLE" }, 503);
     try {
-      const body = (await request.json().catch(() => ({}))) as { code?: unknown; verifier?: unknown };
+      const body = (await request.json().catch(() => ({}))) as { code?: unknown; verifier?: unknown; redirectOrigin?: unknown };
       if (body.code === undefined) {
-        if (!(await googleEnabled(cfg.url, cfg.pub))) return json({ error: unavailable }, 503);
+        const enabledMap = await getEnabledOAuthProviders(cfg.url, cfg.pub);
+        if (!enabledMap[provider]) return json({ error: unavailable, code: "PROVIDER_NOT_ENABLED" }, 503);
+        const allowedOrigins = [frontendOrigin, ...(env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean)];
+        let targetOrigin = frontendOrigin;
+        if (typeof body.redirectOrigin === "string" && body.redirectOrigin.trim()) {
+          try {
+            const parsedOrigin = new URL(body.redirectOrigin).origin;
+            if (!allowedOrigins.includes(parsedOrigin)) {
+              return json({ error: "Redirect destination is not allowed.", code: "INVALID_REDIRECT_ORIGIN" }, 400);
+            }
+            targetOrigin = parsedOrigin;
+          } catch {
+            return json({ error: "Redirect destination is not allowed.", code: "INVALID_REDIRECT_ORIGIN" }, 400);
+          }
+        }
         const verifier = crypto.randomBytes(48).toString("base64url");
         const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
         const authUrl = new URL(`${cfg.url}/auth/v1/authorize`);
-        authUrl.searchParams.set("provider", "google");
-        authUrl.searchParams.set("redirect_to", new URL("/?login=1", frontendOrigin).href);
+        authUrl.searchParams.set("provider", provider);
+        authUrl.searchParams.set("redirect_to", new URL("/?login=1", targetOrigin).href);
         authUrl.searchParams.set("code_challenge", challenge);
         authUrl.searchParams.set("code_challenge_method", "s256");
-        return json({ url: authUrl.href, verifier, origin: new URL(frontendOrigin).origin });
+        if (meta.scopes) authUrl.searchParams.set("scopes", meta.scopes);
+        return json({ url: authUrl.href, verifier, origin: targetOrigin, provider });
       }
-      if (typeof body.code !== "string" || !body.code || typeof body.verifier !== "string" || !/^[a-zA-Z0-9._~-]{43,128}$/.test(body.verifier)) {
-        return json({ error: "Restart Google sign-in in this tab." }, 400);
+      if (typeof body.code !== "string" || !body.code.trim() || typeof body.verifier !== "string" || !/^[a-zA-Z0-9._~-]{43,128}$/.test(body.verifier)) {
+        return json({ error: `Restart ${meta.label} sign-in in this tab.`, code: "INVALID_OAUTH_STATE" }, 400);
       }
       const tokenRes = await fetch(`${cfg.url}/auth/v1/token?grant_type=pkce`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: cfg.pub },
-        body: JSON.stringify({ auth_code: body.code, code_verifier: body.verifier }),
+        body: JSON.stringify({ auth_code: body.code.trim(), code_verifier: body.verifier }),
       });
-      if (!tokenRes.ok) return json({ error: "Google sign-in expired or could not be verified." }, 401);
-      const identity = ((await tokenRes.json()) as { user?: { id: string; email?: string; email_confirmed_at?: string; app_metadata?: { provider?: string }; user_metadata?: { full_name?: string } } }).user;
-      if (!identity?.email || !identity.email_confirmed_at || identity.app_metadata?.provider !== "google") {
-        return json({ error: "Google sign-in expired or could not be verified." }, 401);
+      if (!tokenRes.ok) return json({ error: `${meta.label} sign-in expired or could not be verified.`, code: "OAUTH_VERIFICATION_FAILED" }, 401);
+      const identity = ((await tokenRes.json()) as {
+        user?: {
+          id: string;
+          email?: string | null;
+          email_confirmed_at?: string | null;
+          app_metadata?: { provider?: string; providers?: string[] };
+          user_metadata?: { full_name?: string; name?: string; preferred_username?: string; user_name?: string; avatar_url?: string; picture?: string; custom_claims?: { global_name?: string } };
+          identities?: Array<{ provider?: string }>;
+        };
+      }).user;
+      const providerMatches =
+        identity?.app_metadata?.provider === provider ||
+        (Array.isArray(identity?.app_metadata?.providers) && identity.app_metadata.providers.includes(provider)) ||
+        (Array.isArray(identity?.identities) && identity.identities.some((i) => i.provider === provider));
+      if (!identity?.id || !providerMatches) {
+        return json({ error: `${meta.label} sign-in expired or could not be verified.`, code: "OAUTH_VERIFICATION_FAILED" }, 401);
       }
-      const email = identity.email.toLowerCase();
-      const id = "google_" + identity.id;
-      const existing = await findUserByEmail(cfg, email);
-      let account = existing;
+      const rawEmail = typeof identity.email === "string" && identity.email.trim() ? identity.email.trim().toLowerCase() : null;
+      if (provider === "google" && (!rawEmail || !identity.email_confirmed_at)) {
+        return json({ error: "Google sign-in expired or could not be verified.", code: "OAUTH_VERIFICATION_FAILED" }, 401);
+      }
+
+      const providerUserId = `${provider}_${identity.id}`;
+      const avatarUrl = sanitizeHttpsUrl(identity.user_metadata?.avatar_url || identity.user_metadata?.picture);
+
+      // 1) Returning user by exact provider identity ID
+      let account = await findUserById(cfg, providerUserId);
+
+      // 2) Supabase-verified linked identity on the same auth user UUID
       if (!account) {
-        const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,provider,password_hash,created_at", {
+        const linkedSet = new Set<string>([
+          ...(Array.isArray(identity.app_metadata?.providers) ? identity.app_metadata.providers : []),
+          ...(Array.isArray(identity.identities) ? identity.identities.map((i) => i.provider || "") : []),
+        ]);
+        for (const other of SUPPORTED_OAUTH_PROVIDERS) {
+          if (other !== provider && linkedSet.has(other)) {
+            const linked = await findUserById(cfg, `${other}_${identity.id}`);
+            if (linked) { account = linked; break; }
+          }
+        }
+      }
+
+      // 3) Never silently link accounts solely by matching email
+      if (!account && rawEmail) {
+        const existingByEmail = await findUserByEmail(cfg, rawEmail);
+        if (existingByEmail) {
+          const orig = PROVIDER_LABELS[existingByEmail.provider] || existingByEmail.provider;
+          return json({ code: "ACCOUNT_EXISTS_DIFFERENT_PROVIDER", error: `An account with this email already exists using ${orig}. Please sign in with ${orig} instead.` }, 409);
+        }
+      }
+
+      // 4) First-time OAuth user creation (handles missing email safely)
+      if (!account) {
+        const resolvedEmail = rawEmail ?? `${provider}.${identity.id}@oauth.ambagup.invalid`;
+        const displayName = String(
+          identity.user_metadata?.full_name ||
+          identity.user_metadata?.custom_claims?.global_name ||
+          identity.user_metadata?.name ||
+          identity.user_metadata?.preferred_username ||
+          identity.user_metadata?.user_name ||
+          (rawEmail ? rawEmail.split("@")[0] : "") ||
+          `${meta.label} User`
+        ).trim().slice(0, 40);
+        const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at", {
           method: "POST",
           prefer: "return=representation",
-          body: { id, email, name: String(identity.user_metadata?.full_name || email.split("@")[0]).slice(0, 40), avatar_color: "#ceff00", provider: "google", password_hash: null },
+          body: { id: providerUserId, email: resolvedEmail, name: displayName, avatar_color: meta.color, ...(avatarUrl ? { avatar_url: avatarUrl } : {}), provider, password_hash: null },
         });
         if (!ins.ok || !ins.data?.[0]) throw new Error("Insert failed");
         account = ins.data[0];
+      } else if (avatarUrl && !account.avatar_url) {
+        await sbRest(cfg, `users?id=eq.${encodeURIComponent(account.id)}&avatar_url=is.null`, { method: "PATCH", body: { avatar_url: avatarUrl } }).catch(() => {});
+        account = { ...account, avatar_url: avatarUrl };
       }
-      const user = { id: account.id, email: account.email, name: account.name, avatarColor: account.avatar_color, provider: account.provider };
+
+      const user = { id: account.id, email: account.email, name: account.name, avatarColor: account.avatar_color, avatarUrl: account.avatar_url ?? null, provider: account.provider };
       return json({ user, token: signToken(env, { ...user, sub: account.id }) });
     } catch {
-      return json({ error: "Google sign-in is unavailable. Please try email." }, 503);
+      return json({ error: `${meta.label} sign-in is unavailable. Please try email.`, code: "OAUTH_UNAVAILABLE" }, 503);
     }
   }
 
@@ -781,11 +909,15 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       return json({ error: "Invalid recovery session.", code: "INVALID_RECOVERY_SESSION" }, 401);
     }
 
-    await sbRest(cfg, `users?email=eq.${encodeURIComponent(email)}`, { method: "PATCH", body: { password_hash: hashPassword(pw) } });
-    await sbRest(cfg, `password_resets?email=eq.${encodeURIComponent(email)}`, {
-      method: "PATCH",
+    const claimed = await sbRest<unknown[]>(cfg, `password_resets?select=email&email=eq.${encodeURIComponent(email)}&verified_session_hash=eq.${sha256Hex(sess)}&used_at=is.null`, {
+      method: "PATCH", prefer: "return=representation",
       body: { code: null, code_hash: null, token_hash: null, verified_session_hash: null, verified_session_expires_at: null, used_at: new Date().toISOString() },
     });
+    if (claimed.data?.length !== 1) return json({ error: "Request a new recovery code." }, 409);
+    const changed = await sbRest<unknown[]>(cfg, `users?select=id&email=eq.${encodeURIComponent(email)}`, {
+      method: "PATCH", prefer: "return=representation", body: { password_hash: hashPassword(pw) },
+    });
+    if (changed.data?.length !== 1) return json({ error: "Could not update password. Request a new code." }, 503);
     return json({ success: true, message: "Password updated successfully. You can now sign in with your new password." });
   }
 
@@ -828,15 +960,48 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
             biome: room.biome,
             inviteCode: room.invite_code ?? null,
             targetAmount: Number(room.target_amount ?? 0),
+            target_amount: Number(room.target_amount ?? 0),
             members: roomMem.get(room.id)?.length ?? 0,
             balance: computeBalance(user.id, entries, roomPay.get(room.id) ?? []),
-            expenses: entries.map((item) => ({ title: item.title, amount: Number(item.total_amount), date: item.created_at, mine: item.paid_by === user.id })),
+            expenses: entries.map((item) => ({ id: item.id, title: item.title, amount: Number(item.total_amount), date: item.created_at, mine: item.paid_by === user.id })),
           };
         }),
       });
     } catch {
       return json({ error: "Could not load your groups. Please retry." }, 503);
     }
+  }
+
+  if (method === "POST" && path === "/api/groups") {
+    if (!cfg) return json({ error: "Group service unavailable." }, 503);
+    const user = await authenticate(request, env, cfg);
+    if (!user) return json({ error: "Sign in again to create a group." }, 401);
+    const { name, biome, target_amount: goal } = (await request.json().catch(() => null) ?? {}) as Record<string, unknown>;
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 60 ||
+        typeof biome !== "string" || !["beach", "foodtrip", "class"].includes(biome) ||
+        typeof goal !== "number" || !Number.isFinite(goal) || goal < 0 || goal > 999999999 ||
+        Math.abs(Math.round(goal * 100) / 100 - goal) > 1e-7) {
+      return json({ error: "Enter a name, cover and valid peso goal." }, 400);
+    }
+    const room = { id: "rm_" + crypto.randomUUID().replace(/-/g, ""), name: name.trim(), biome, target_amount: goal };
+    const failed = () => json({ error: "Couldn’t confirm the save. Check your groups before retrying." }, 503);
+    const saved = await sbRest(cfg, "rooms", { method: "POST", body: { ...room, created_by: user.id } });
+    if (!saved.ok) return failed();
+    const membership = { room_id: room.id, user_id: user.id };
+    const added = await sbRest(cfg, "room_members", { method: "POST", body: { ...membership, role: "owner" } });
+    if (!added.ok) {
+      const uid = encodeURIComponent(user.id);
+      const existing = await sbRest<unknown[]>(cfg, `room_members?select=id&room_id=eq.${room.id}&user_id=eq.${uid}`);
+      if (!existing.ok) return failed();
+      if (!existing.data?.length) {
+        const fallback = added.status === 400 && await sbRest(cfg, "room_members", { method: "POST", body: membership });
+        if (!fallback || !fallback.ok) {
+          await sbRest(cfg, `rooms?id=eq.${room.id}&created_by=eq.${uid}`, { method: "DELETE" });
+          return failed();
+        }
+      }
+    }
+    return json({ group: { ...room, members: 1, balance: 0, expenses: [] } }, 201);
   }
 
   // POST /api/rooms
@@ -877,8 +1042,19 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       body: { room_id: created.id, user_id: user.id, role: "owner" },
     });
     if (!memIns.ok) {
-      await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(created.id)}`, { method: "DELETE" });
-      return apiError(500, "ROOM_MEMBER_CREATE_FAILED", "Could not register group ownership.");
+      const id = encodeURIComponent(created.id);
+      const uid = encodeURIComponent(user.id);
+      const existing = await sbRest<unknown[]>(cfg, `room_members?select=id&room_id=eq.${id}&user_id=eq.${uid}`);
+      if (!existing.ok) return apiError(503, "ROOM_CHECK_FAILED", "Refresh your groups before retrying.");
+      if (!existing.data?.length) {
+        const fallback = memIns.status === 400 && await sbRest(cfg, "room_members", {
+          method: "POST", body: { room_id: created.id, user_id: user.id },
+        });
+        if (!fallback || !fallback.ok) {
+          await sbRest(cfg, `rooms?id=eq.${id}&created_by=eq.${uid}`, { method: "DELETE" });
+          return apiError(500, "ROOM_MEMBER_CREATE_FAILED", "Could not register group ownership.");
+        }
+      }
     }
 
     return json(
@@ -1059,6 +1235,10 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
 
     const rounded = Math.round((amt + Number.EPSILON) * 100) / 100;
+    const expenseId = typeof body.expenseId === "string" ? body.expenseId.trim() : null;
+    if (!await canRepay(cfg, roomId, expenseId, user.id, rounded)) {
+      return apiError(400, "INVALID_SHARE", "Select an expense and enter an amount within your outstanding share.");
+    }
     const ref = typeof body.referenceNumber === "string" && body.referenceNumber.trim() ? body.referenceNumber.trim().slice(0, 120) : null;
     const proofHash = typeof body.proofHash === "string" && body.proofHash.trim() ? body.proofHash.trim().slice(0, 64) : null;
     let possibleDuplicate = false;
@@ -1073,6 +1253,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       body: {
         room_id: roomId,
         user_id: user.id,
+        expense_id: expenseId,
         amount: rounded,
         reference_number: ref,
         payment_method: typeof body.paymentMethod === "string" ? body.paymentMethod.trim().slice(0, 60) : null,
@@ -1101,9 +1282,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const reason = typeof body.rejectionReason === "string" ? body.rejectionReason.trim().slice(0, 300) : "";
     if (body.decision === "reject" && !reason) return apiError(400, "REJECTION_REASON_REQUIRED", "Rejection reason is required.");
 
-    const existingRes = await sbRest<Array<{ id: string; room_id: string; user_id: string | null; status: string; amount: number }>>(
+    const existingRes = await sbRest<Array<{ id: string; room_id: string; expense_id: string | null; user_id: string | null; status: string; amount: number }>>(
       cfg,
-      `payments?select=id,room_id,user_id,status,amount&id=eq.${encodeURIComponent(paymentId)}&limit=1`
+      `payments?select=id,room_id,expense_id,user_id,status,amount&id=eq.${encodeURIComponent(paymentId)}&limit=1`
     );
     const existing = existingRes.ok ? existingRes.data?.[0] : null;
     if (!existing) return apiError(404, "PAYMENT_NOT_FOUND", "Repayment not found.");
@@ -1115,10 +1296,14 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (existing.status !== "pending") return apiError(409, "ALREADY_REVIEWED", "This repayment has already been reviewed.");
 
     const nextStatus = body.decision === "approve" ? "verified" : "rejected";
-    await sbRest(cfg, `payments?id=eq.${encodeURIComponent(paymentId)}&status=eq.pending`, {
-      method: "PATCH",
+    if (nextStatus === "verified" && !await canRepay(cfg, existing.room_id, existing.expense_id, existing.user_id, existing.amount)) {
+      return apiError(409, "INVALID_SHARE", "Cannot confirm the outstanding share for this repayment.");
+    }
+    const reviewed = await sbRest<unknown[]>(cfg, `payments?select=id&id=eq.${encodeURIComponent(paymentId)}&status=eq.pending`, {
+      method: "PATCH", prefer: "return=representation",
       body: { status: nextStatus, verified_by: user.id, verified_at: new Date().toISOString(), rejection_reason: body.decision === "reject" ? reason : null },
     });
+    if (reviewed.data?.length !== 1) return apiError(409, "REVIEW_FAILED", "Reload repayments to check the current status.");
     return json({ success: true, payment: { id: paymentId, status: nextStatus, statusLabel: nextStatus === "verified" ? "Approved" : "Rejected" } });
   }
 
@@ -1279,7 +1464,7 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
-      return handleApi(request, env, url);
+      return handleApi(request, env, url).catch(() => json({ error: "Service unavailable." }, 503));
     }
     return env.ASSETS.fetch(request);
   },

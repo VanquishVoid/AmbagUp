@@ -79,16 +79,12 @@ router.post("/google", async (req, res) => {
     const email = identity.email.toLowerCase();
     const id = "google_" + identity.id;
     const existing = await userRepository.findByEmail(email);
-    if (existing && (existing.id !== id || existing.provider !== "google")) {
-      res.status(409).json({ error: "This email already has an account. Use the original sign-in method." });
-      return;
-    }
     const account = existing ?? await userRepository.createUser({
       email, provider: "google", passwordHash: null, avatarColor: "#ceff00",
       name: String(identity.user_metadata.full_name || email.split("@")[0]).slice(0, 40),
     }, id);
-    const user = { id, email, name: account.name, avatarColor: account.avatarColor, provider: account.provider };
-    res.json({ user, token: signSessionToken({ ...user, sub: id }) });
+    const user = { id: account.id, email: account.email, name: account.name, avatarColor: account.avatarColor, provider: account.provider };
+    res.json({ user, token: signSessionToken({ ...user, sub: account.id }) });
   } catch {
     res.status(503).json({ error: "Google sign-in is unavailable. Please try email." });
   }

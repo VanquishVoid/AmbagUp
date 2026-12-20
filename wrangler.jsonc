@@ -21,7 +21,7 @@
     "run_worker_first": ["/api/*"]
   },
   // Public (non-secret) runtime variables.
-  // Secrets (SUPABASE_SECRET_KEY, GEMINI_API_KEY, AUTH_SECRET, RESEND_API_KEY)
+  // Secrets (SUPABASE_SECRET_KEY, GEMINI_API_KEY, AUTH_SECRET, BREVO_API_KEY, RESEND_API_KEY)
   // stay safely stored in Cloudflare Dashboard -> Workers & Pages -> app -> Settings -> Variables and Secrets.
   "vars": {
     "FRONTEND_URL": "https://app.ambagup.workers.dev",
@@ -30,6 +30,8 @@
     "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_fEieONsezoWlHygfMni2Kw_qEfK0CO9",
     "GEMINI_MODEL": "gemini-3-flash-preview",
     "GEMINI_FALLBACK_MODEL": "gemini-3.6-flash",
+    "BREVO_SENDER_EMAIL": "tolo.marnoljay.2@gmail.com",
+    "BREVO_SENDER_NAME": "AmbagUp Security",
     "EMAIL_FROM": "AmbagUp Security <onboarding@resend.dev>",
     "PASSWORD_RESET_TTL_MINUTES": "15"
   }

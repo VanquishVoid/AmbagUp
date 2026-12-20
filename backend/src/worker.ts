@@ -22,6 +22,9 @@ interface WorkerEnv {
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   GEMINI_FALLBACK_MODEL?: string;
+  BREVO_API_KEY?: string;
+  BREVO_SENDER_EMAIL?: string;
+  BREVO_SENDER_NAME?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   PASSWORD_RESET_TTL_MINUTES?: string;
@@ -443,27 +446,56 @@ function escapeHtml(input: string): string {
     .replace(/'/g, "&#39;");
 }
 
-async function sendResendRecoveryEmail(env: WorkerEnv, to: string, name: string, code: string, url: string, mins: number) {
-  const key = env.RESEND_API_KEY?.trim();
-  if (!key || key === "re_your_api_key_here") {
+function parseSenderAddress(rawFrom: string, fallbackName = "AmbagUp Security") {
+  const m = rawFrom.match(/^(?:"?([^"<]+?)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
+  if (m) return { name: m[1]?.trim() || fallbackName, email: m[2].trim() };
+  const t = rawFrom.trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t) ? { name: fallbackName, email: t } : { name: fallbackName, email: "" };
+}
+
+async function sendRecoveryEmailViaProvider(env: WorkerEnv, to: string, name: string, code: string, url: string, mins: number) {
+  const brevoKey = env.BREVO_API_KEY?.trim();
+  const resendKey = env.RESEND_API_KEY?.trim();
+  const hasBrevo = Boolean(brevoKey && brevoKey !== "xkeysib-your_api_key_here");
+  const hasResend = Boolean(resendKey && resendKey !== "re_your_api_key_here");
+  if (!hasBrevo && !hasResend) {
     throw { status: 503, code: "EMAIL_NOT_CONFIGURED", message: "Password recovery email delivery is not configured on the server yet." };
   }
+
   const from = env.EMAIL_FROM?.trim() || "AmbagUp Security <onboarding@resend.dev>";
   const safeName = escapeHtml(name || "there");
   const safeCode = escapeHtml(code);
   const safeUrl = escapeHtml(url);
+  const subject = "AmbagUp — Your Password Recovery Code";
+  const text = `Hi ${name || "there"},\n\nYour 6-digit recovery code: ${code}\nOr open this one-time link: ${url}\n\nThis code and link expire in ${mins} minutes and can only be used once.\n\n— AmbagUp Security`;
   const html = `<!doctype html><html lang="en"><body style="margin:0;padding:24px;background:#f8f8f2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#12130f;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #d7d8ce;border-radius:16px;overflow:hidden;"><tr><td style="background:#10110e;padding:20px 28px;color:#ffffff;"><span style="font-size:22px;font-weight:900;letter-spacing:-0.04em;">AMBAGUP</span><span style="display:inline-block;margin-left:8px;padding:3px 9px;background:#ceff00;color:#10110e;font-size:11px;font-weight:800;border-radius:12px;">SECURITY</span></td></tr><tr><td style="padding:28px;"><h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;">Reset your password</h1><p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#4a4c45;">Hi ${safeName}, we received a request to reset the password for your AmbagUp account. Enter the verification code below on the website:</p><div style="margin:0 0 22px;padding:18px;background:#f8f8f2;border:1px solid #d7d8ce;border-radius:12px;text-align:center;"><div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#62645c;margin-bottom:6px;">One-Time Verification Code</div><div style="font-size:34px;font-weight:900;letter-spacing:0.22em;font-family:monospace;color:#10110e;">${safeCode}</div></div><p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#4a4c45;">Or open this one-time recovery link directly:</p><p style="margin:0 0 24px;"><a href="${safeUrl}" style="display:inline-block;padding:13px 24px;background:#ceff00;color:#10110e;text-decoration:none;font-weight:800;font-size:14px;border-radius:30px;">Reset Password</a></p><p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#62645c;">This code and link expire in <strong>${mins} minutes</strong> and can only be used once.</p><p style="margin:0;font-size:13px;line-height:1.5;color:#62645c;">If you didn't request this reset, you can safely ignore this email.</p></td></tr></table></body></html>`;
+
+  if (hasBrevo && brevoKey) {
+    const parsed = parseSenderAddress(from);
+    const senderEmail = env.BREVO_SENDER_EMAIL?.trim() || parsed.email;
+    const senderName = env.BREVO_SENDER_NAME?.trim() || parsed.name || "AmbagUp Security";
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": brevoKey, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: to, ...(name ? { name } : {}) }],
+        subject,
+        htmlContent: html,
+        textContent: text,
+      }),
+    });
+    const payload = (await res.json().catch(() => null)) as { messageId?: string; message?: string } | null;
+    if (!res.ok || !payload?.messageId) {
+      throw { status: 503, code: "EMAIL_DELIVERY_FAILED", message: "Email delivery failed. Please try again later." };
+    }
+    return;
+  }
 
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      from,
-      to: [to],
-      subject: "AmbagUp — Your Password Recovery Code",
-      text: `Hi ${name || "there"},\n\nYour 6-digit recovery code: ${code}\nOr open this one-time link: ${url}\n\nThis code and link expire in ${mins} minutes and can only be used once.\n\n— AmbagUp Security`,
-      html,
-    }),
+    headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to: [to], subject, text, html }),
   });
   const payload = (await res.json().catch(() => null)) as { id?: string; message?: string } | null;
   if (!res.ok || !payload?.id) {
@@ -480,12 +512,16 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
   // GET /api/health
   if (method === "GET" && path === "/api/health") {
     const gKey = env.GEMINI_API_KEY?.trim();
+    const bKey = env.BREVO_API_KEY?.trim();
     const rKey = env.RESEND_API_KEY?.trim();
+    const hasBrevo = Boolean(bKey && bKey !== "xkeysib-your_api_key_here");
+    const hasResend = Boolean(rKey && rKey !== "re_your_api_key_here");
     return json({
       status: "ok",
       service: "ambagup-worker",
       supabaseConfigured: Boolean(cfg),
-      emailConfigured: Boolean(rKey && rKey !== "re_your_api_key_here"),
+      emailConfigured: hasBrevo || hasResend,
+      emailProvider: hasBrevo ? "brevo" : hasResend ? "resend" : null,
       geminiConfigured: Boolean(gKey && gKey !== "your_api_key_here"),
       geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
       timestamp: new Date().toISOString(),
@@ -548,9 +584,6 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const email = identity.email.toLowerCase();
       const id = "google_" + identity.id;
       const existing = await findUserByEmail(cfg, email);
-      if (existing && (existing.id !== id || existing.provider !== "google")) {
-        return json({ error: "This email already has an account. Use the original sign-in method." }, 409);
-      }
       let account = existing;
       if (!account) {
         const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,provider,password_hash,created_at", {
@@ -646,18 +679,18 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const nowIso = new Date().toISOString();
     const expIso = new Date(Date.now() + ttlMins * 60_000).toISOString();
 
+    try {
+      await sendRecoveryEmailViaProvider(env, email, user.name, code, `${targetOrigin}/?recovery_token=${encodeURIComponent(linkToken)}&email=${encodeURIComponent(email)}`, ttlMins);
+    } catch (e: unknown) {
+      const err = e as { status?: number; code?: string; message?: string };
+      return json({ error: err.message || "Email delivery failed.", code: err.code || "EMAIL_DELIVERY_FAILED" }, err.status || 503);
+    }
+
     await sbRest(cfg, "password_resets?on_conflict=email", {
       method: "POST",
       prefer: "resolution=merge-duplicates",
       body: { email, code: null, code_hash: codeHash, token_hash: sha256Hex(linkToken), expires_at: expIso, attempts: 0, max_attempts: 5, used_at: null, requested_at: nowIso, verified_session_hash: null, verified_session_expires_at: null },
     });
-
-    try {
-      await sendResendRecoveryEmail(env, email, user.name, code, `${targetOrigin}/?recovery_token=${encodeURIComponent(linkToken)}&email=${encodeURIComponent(email)}`, ttlMins);
-    } catch (e: unknown) {
-      const err = e as { status?: number; code?: string; message?: string };
-      return json({ error: err.message || "Email delivery failed.", code: err.code || "EMAIL_DELIVERY_FAILED" }, err.status || 503);
-    }
 
     return json({ success: true, message: safeMsg, expiresInMinutes: ttlMins, cooldownSeconds: 60 });
   }

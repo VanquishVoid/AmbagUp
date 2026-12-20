@@ -93,7 +93,25 @@ function buildRecoveryEmailContent(params: RecoveryEmailParams) {
   return { subject, text, html };
 }
 
+function parseSender(rawFrom: string, fallbackEmail?: string, fallbackName = "AmbagUp Security") {
+  const match = rawFrom.match(/^(?:"?([^"<]+?)"?\s*)?<([^>\s]+@[^>\s]+)>$/);
+  if (match) {
+    return {
+      name: match[1]?.trim() || fallbackName,
+      email: match[2].trim(),
+    };
+  }
+  const trimmed = rawFrom.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return { name: fallbackName, email: trimmed };
+  }
+  return { name: fallbackName, email: (fallbackEmail || "").trim() };
+}
+
 export function isEmailProviderConfigured(): boolean {
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
+  if (brevoKey && brevoKey !== "xkeysib-your_api_key_here") return true;
+
   const resendKey = process.env.RESEND_API_KEY?.trim();
   if (resendKey && resendKey !== "re_your_api_key_here") return true;
 
@@ -104,12 +122,62 @@ export function isEmailProviderConfigured(): boolean {
 }
 
 /**
- * Sends a real password recovery email via Resend API or SMTP (Nodemailer).
+ * Sends a real password recovery email via Brevo API, Resend API, or SMTP (Nodemailer).
  * Never simulates email delivery and never logs recovery codes or API credentials.
  */
 export const sendRecoveryEmail: EmailSenderFn = async (params) => {
   const { subject, text, html } = buildRecoveryEmailContent(params);
   const from = process.env.EMAIL_FROM?.trim() || "AmbagUp Security <onboarding@resend.dev>";
+
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
+  if (brevoKey && brevoKey !== "xkeysib-your_api_key_here") {
+    const parsedFrom = parseSender(from);
+    const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim() || parsedFrom.email;
+    const senderName = process.env.BREVO_SENDER_NAME?.trim() || parsedFrom.name || "AmbagUp Security";
+    if (!senderEmail || senderEmail === "onboarding@resend.dev") {
+      throw new EmailDeliveryError(
+        503,
+        "EMAIL_NOT_CONFIGURED",
+        "Brevo sender email (BREVO_SENDER_EMAIL) is not configured on the server yet."
+      );
+    }
+
+    let response: Response;
+    try {
+      response = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": brevoKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({
+          sender: { name: senderName, email: senderEmail },
+          to: [{ email: params.to, ...(params.recipientName ? { name: params.recipientName } : {}) }],
+          subject,
+          htmlContent: html,
+          textContent: text,
+        }),
+      });
+    } catch {
+      throw new EmailDeliveryError(
+        503,
+        "EMAIL_DELIVERY_FAILED",
+        "Could not reach the Brevo email delivery service. Please try again shortly."
+      );
+    }
+
+    const body = (await response.json().catch(() => null)) as { messageId?: string; message?: string } | null;
+    if (!response.ok || !body?.messageId) {
+      throw new EmailDeliveryError(
+        503,
+        "EMAIL_DELIVERY_FAILED",
+        "Email delivery failed. Please try again later or contact support."
+      );
+    }
+    return { provider: "brevo", messageId: body.messageId };
+  }
 
   const resendKey = process.env.RESEND_API_KEY?.trim();
   if (resendKey && resendKey !== "re_your_api_key_here") {

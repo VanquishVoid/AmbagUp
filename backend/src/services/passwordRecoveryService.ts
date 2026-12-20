@@ -354,6 +354,16 @@ export function createPasswordRecoveryService(deps: RecoveryServiceDeps = {}) {
       const code = generateSecureCode();
       const rawLinkToken = generateSecureToken();
       const expiresAt = new Date(now + ttlMinutes * 60 * 1000).toISOString();
+      const recoveryUrl = `${origin}/?recovery_token=${encodeURIComponent(rawLinkToken)}&email=${encodeURIComponent(normalized)}`;
+
+      // Deliver email first so failed sends do not trigger a false 60s cooldown lockout
+      await emailSender({
+        to: normalized,
+        recipientName: user.name,
+        code,
+        recoveryUrl,
+        expiresMinutes: ttlMinutes,
+      });
 
       await repo.upsertResetRecord({
         email: normalized,
@@ -366,16 +376,6 @@ export function createPasswordRecoveryService(deps: RecoveryServiceDeps = {}) {
         requestedAt: new Date(now).toISOString(),
         verifiedSessionHash: null,
         verifiedSessionExpiresAt: null,
-      });
-
-      const recoveryUrl = `${origin}/?recovery_token=${encodeURIComponent(rawLinkToken)}&email=${encodeURIComponent(normalized)}`;
-
-      await emailSender({
-        to: normalized,
-        recipientName: user.name,
-        code,
-        recoveryUrl,
-        expiresMinutes: ttlMinutes,
       });
 
       return {

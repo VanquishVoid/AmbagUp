@@ -510,15 +510,30 @@ export default function Dashboard() {
     const signIn = "Sign in to see your groups.";
     if (!token) return setError(signIn);
     const controller = new AbortController();
-    fetch("/api/dashboard", {
-      headers: { Authorization: "Bearer " + token }, signal: controller.signal,
-    }).then(async response => {
-      if (response.status === 401) {
+    Promise.all([
+      fetch("/api/dashboard", {
+        headers: { Authorization: "Bearer " + token }, signal: controller.signal,
+      }),
+      fetch("/api/auth/me", {
+        headers: { Authorization: "Bearer " + token }, signal: controller.signal,
+      }).catch(() => null),
+    ]).then(async ([dashRes, meRes]) => {
+      if (dashRes.status === 401) {
         localStorage.removeItem("ambagup_token");
         localStorage.removeItem("ambagup_user");
         setError(signIn);
-      } else if (response.ok) setAccount(await response.json());
-      else throw Error();
+        return;
+      }
+      if (!dashRes.ok) throw Error();
+      const dashData: Account = await dashRes.json();
+      if (meRes && meRes.ok) {
+        const meData = await meRes.json().catch(() => null);
+        if (meData?.user) {
+          dashData.profile = meData.user;
+          localStorage.setItem("ambagup_user", JSON.stringify(meData.user));
+        }
+      }
+      setAccount(dashData);
     }).catch(() => {
       if (!controller.signal.aborted) setError("We couldn’t load your groups.");
     });

@@ -949,9 +949,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const mem = await sbRest<Array<{ room_id: string; role: string }>>(cfg, `room_members?select=room_id,role&user_id=eq.${encodeURIComponent(user.id)}`);
       if (!mem.ok || !mem.data) throw new Error();
       const roleByRoom = new Map(mem.data.map((m) => [m.room_id, m.role]));
-      const profile = toSafeUser(user);
       const ids = mem.data.map((m) => m.room_id);
-      if (!ids.length) return json({ name: user.name, profile, groups: [] });
+      if (!ids.length) return json({ name: user.name, groups: [] });
 
       const inFilter = `in.(${ids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
       const [roomsRes, membersRes, expensesRes, paymentsRes] = await Promise.all([
@@ -973,7 +972,6 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
       return json({
         name: user.name,
-        profile,
         groups: (roomsRes.data ?? []).map((room) => {
           const entries = roomExp.get(room.id) ?? [];
           const role = roleByRoom.get(room.id) ?? "member";

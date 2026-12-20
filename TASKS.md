@@ -23,12 +23,13 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [x] Replace the sample response at `POST /api/ai/scan-receipt` with server-side Gemini integration. Require authentication and room membership, restrict file types and sizes, rate-limit uploads and keep credentials and receipt contents out of client bundles and logs.
 - [x] Build the receipt capture, upload and review UI. Extract merchant, date, items, quantities, fees, discounts and PHP total. Flag mismatches and uncertain fields. Allow edits, cancellation, retry and manual entry when offline or over quota. Pass only a confirmed draft to Clark’s expense form.
 - [x] Connect the chat parser, proof extraction and group summary in section 8. Require human confirmation for expenses and treasurer approval for repayments. Test blurred receipts, duplicate submissions, incorrect totals and unavailable AI.
-- [ ] Complete section 7 with real provider callbacks and emailed reset codes. Enforce expiry, single use and attempt limits. Remove development shortcuts from the deployed flow. Test login, logout, recovery and expired links.
+- [x] Complete section 7 with real provider callbacks and emailed reset codes. Enforce expiry, single use and attempt limits. Remove development shortcuts from the deployed flow. Test login, logout, recovery and expired links.
 - [x] Document server configuration and Supabase access policies. Verify browser keys cannot read password hashes, reset codes, private receipts or unrelated groups. Deploy the API with production origins and secrets and verify health checks.
 
 ### Clark · Groups, expenses and settlement
 
-- [ ] Replace device-only invitations with atomic room and owner creation, invite links, QR codes and idempotent joining. Persist memberships and enforce roles on every HTTP and socket action. Supply a development room with three test accounts for Marnol.
+- [x] Add dashboard group creation through `POST /api/groups` and keep landing-page invitations sample-only.
+- [ ] Verify group creation against staging. Move the room and creator membership writes into a single database transaction. Add invite links, QR codes and idempotent joining. Enforce roles on every HTTP and socket action. Supply a development room with three test accounts for Marnol.
 - [ ] Connect the project lead’s group workspace to the services in section 5. Persist the money pot, chat, polls, reminders and expense cards. Reconnect without duplicates and sync activity and balances across devices.
 - [ ] Build a shared manual and AI-assisted expense editor. Implement the split modes and ledger in section 6, including rounding, corrections, proof uploads, treasury approval, payment details, exports and badges. Keep payment proofs private.
 - [ ] Validate membership, shares and outstanding amounts on the server. Make verification atomic and idempotent. Refresh the group and dashboard after changes. Provide loading, empty, error and retry states.
@@ -105,8 +106,8 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [ ] Barkada reliability badges (*Early Bird Payer*, *Treasurer MVP*, *100% Settled*)
 
 ### 7. Production Auth & Email
-- [ ] Connect real Google, Discord, and Facebook OAuth Client IDs
-- [ ] Wire SMTP / Resend email delivery for Forgot Password 6-digit codes (and disable `devResetCode`)
+- [ ] Connect real Google, Discord, and Facebook OAuth Client IDs *(Google live; Discord & Facebook PKCE/profile sync implemented — pending Client IDs/Secrets in Supabase Dashboard)*
+- [x] Wire SMTP / Resend / Brevo email delivery for Forgot Password 6-digit codes (and disable `devResetCode`)
 
 ### 8. Gemini (`gemini-3-flash-preview`) AI Features
 - [x] Plug `@google/genai` into `backend/src/index.ts` (`/api/ai/scan-receipt`) using `GEMINI_API_KEY`

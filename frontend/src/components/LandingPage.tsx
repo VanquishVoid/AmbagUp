@@ -203,7 +203,7 @@ function Settlement({ people, payers, start }: {
           </div>
         </div>
         <div className="settle-actions">
-          <button className="fund-button" onClick={() => start(people)}>Start a fund <ArrowUpRight /></button>
+          <button className="fund-button" onClick={() => start(people)}>Try a sample <ArrowUpRight /></button>
           {done.length > 0 && <button onClick={() => setDone([])}>Reset payments</button>}
         </div>
       </div>
@@ -274,38 +274,18 @@ function FundPreview({ close, size }: { close: () => void; size: number }) {
   const [name, setName] = useState("Cebu weekend");
   const [goal, setGoal] = useState(String(total));
   const [count, setCount] = useState(String(size));
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    dialog.current?.showModal();
-    try {
-      const draft = JSON.parse(localStorage.getItem("ambagup_draft") || "null");
-      if (draft) {
-        setName(draft.name);
-        setGoal(draft.goal);
-        setCount(draft.count);
-      }
-    } catch { /* A new draft still works without storage. */ }
-  }, []);
+  useEffect(() => { dialog.current?.showModal(); }, []);
   return (
     <dialog className="draft" ref={dialog} onClose={close}>
       <button className="dismiss" onClick={close} aria-label="Close"><X /></button>
-      <h2>{saved ? "Draft saved" : "Start a fund"}</h2>
-      <p>Local draft only. Sharing and payments aren’t available yet.</p>
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        try {
-          localStorage.setItem("ambagup_draft", JSON.stringify({ name, goal, count }));
-          window.dispatchEvent(new Event("ambagup:draft"));
-          setSaved(true);
-        } catch { setError(true); }
-      }} onChange={() => setSaved(false)}>
+      <h2>Sample fund</h2>
+      <p>Try a split. Nothing here is saved or sent.</p>
+      <form onSubmit={event => { event.preventDefault(); close(); }}>
         <label>Fund name<input required pattern=".*\S.*" maxLength={60} value={name} onChange={e => setName(e.target.value)} /></label>
         <label>Goal (₱)<input required type="number" min="1" max="999999999" step="0.01" value={goal} onChange={e => setGoal(e.target.value)} /></label>
         <label>People<input required type="number" min="2" max="1000" value={count} onChange={e => setCount(e.target.value)} /></label>
         <p>Estimated share <b>{Number(count) > 0 ? pesos(Number(goal) / Number(count)) : "—"}</b></p>
-        {error && <p role="alert">Couldn’t save. Check your browser storage settings.</p>}
-        <button className="fund-button" type="submit" disabled={saved}>{saved ? "Saved on this device" : "Save draft"}</button>
+        <button className="fund-button" type="submit">Done</button>
       </form>
     </dialog>
   );
@@ -350,7 +330,7 @@ export default function LandingPage() {
           <div className="hero-copy">
             <h1><span>Who paid</span> <span>what?</span></h1>
             <p>Split expenses and track who’s settled up.</p>
-            <button className="fund-button" onClick={() => start(4)}>Start a fund <ArrowUpRight /></button>
+            <button className="fund-button" onClick={() => start(4)}>Try a sample <ArrowUpRight /></button>
           </div>
           <Artwork />
         </div>

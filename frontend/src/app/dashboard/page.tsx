@@ -7,7 +7,7 @@ import "@/components/landing.css";
 import "./dashboard.css";
 
 type Expense = { title: string; amount: number; date: string; mine?: boolean };
-type Group = { id: string; name: string; biome: string; members: number; balance: number | null; expenses: Expense[] };
+type Group = { id: string; name: string; biome: string; target_amount?: number; members: number; balance: number | null; expenses: Expense[] };
 type Account = { name: string; groups: Group[] };
 
 const sample: Account = { name: "Jules", groups: [
@@ -34,6 +34,81 @@ function logout() {
   window.location.assign("/");
 }
 
+const covers = [["beach", "Trip"], ["foodtrip", "Food"], ["class", "Class"]];
+
+function NewGroup({ demo, close, created }: {
+  demo: boolean; close: () => void; created: (group: Group) => void;
+}) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const pending = useRef(false);
+  const [name, setName] = useState("");
+  const [biome, setBiome] = useState("beach");
+  const [goal, setGoal] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { modal.current?.showModal(); }, []);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (pending.current) return;
+    if (!name.trim()) return setError("Give your group a name.");
+    const draft = { name: name.trim(), biome, target_amount: Number(goal) };
+    pending.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      if (demo) {
+        created({ ...draft, id: crypto.randomUUID(), members: 1, expenses: [], balance: 0 });
+        return;
+      }
+      const result = await fetch("/api/groups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("ambagup_token") },
+        body: JSON.stringify(draft), signal: AbortSignal.timeout(15000),
+      });
+      const data = await result.json();
+      if (!result.ok || !data.group) {
+        setError(data.error || "Couldn’t create your group.");
+        return;
+      }
+      created(data.group);
+    } catch {
+      setError("We couldn’t confirm the save. Check your groups before retrying.");
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+
+  return <dialog className="newGroup" ref={modal} aria-labelledby="new-title"
+    onCancel={e => saving ? e.preventDefault() : close()}
+    onClick={e => { if (!saving && e.target === modal.current) close(); }}>
+    <form onSubmit={submit}>
+      <div className={"cover " + biome}>
+        <button type="button" disabled={saving} aria-label="Close" onClick={close}><X /></button>
+      </div>
+      <fieldset className="ledger" disabled={saving}>
+        <small>{demo ? "Demo · Clears on reload" : "You’ll be the first member"}</small>
+        <h2 id="new-title">New group</h2>
+        <label>Group name
+          <input autoFocus required maxLength={60} placeholder="Cebu weekend" value={name}
+            onChange={e => { setName(e.target.value); setError(""); }} />
+        </label>
+        <div className="choices" role="group" aria-label="Group cover">
+          {covers.map(([value, title]) => <button type="button" key={value} aria-pressed={biome === value}
+            onClick={() => setBiome(value)}>{title}</button>)}
+        </div>
+        <label>Fund goal (₱) · Optional
+          <input type="number" inputMode="decimal" step="0.01" min="0" max="999999999" placeholder="No target"
+            value={goal} onChange={e => setGoal(e.target.value)} />
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <button className="action" type="submit">{saving ? "Creating…" : demo ? "Create sample group" : "Create group"} <ArrowRight /></button>
+      </fieldset>
+    </form>
+  </dialog>;
+}
+
 export default function Dashboard() {
   const [account, setAccount] = useState<Account>();
   const [demo, setDemo] = useState(false);
@@ -44,6 +119,7 @@ export default function Dashboard() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [group, setGroup] = useState<Group>();
+  const [creating, setCreating] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -131,7 +207,7 @@ export default function Dashboard() {
       <div className="hello"><div>
         <small>{demo ? "Sample dashboard" : "My dashboard"} &nbsp; / &nbsp; PHP</small>
         <h1>{tab === 0 ? "Hi, " + name.split(" ")[0] + "." : tabs[tab]}</h1>
-      </div>{tab !== 0 && privacy}<a href="/#create" className="action"><Plus />New group</a></div>
+      </div>{tab !== 0 && privacy}<button className="action" onClick={() => setCreating(true)}><Plus />New group</button></div>
       {tab === 0 && <>
         <section className="foil" aria-label="Group balances">
           <svg className="engrave" viewBox="0 0 1100 240" preserveAspectRatio="none" aria-hidden="true">
@@ -167,7 +243,7 @@ export default function Dashboard() {
             <b><small className={g.balance === 0 ? "settled" : ""}>{status(g.balance)}</small>{!!g.balance && <mark className={g.balance > 0 ? "gain" : ""}>{display(g.balance)}</mark>}</b>
             <ArrowUpRight />
           </button>)}
-          {!filtered.length && <p>{groups.length ? "No matching groups." : "No groups yet. Groups you join will appear here. New invitations are currently saved on this device only."}</p>}
+          {!filtered.length && <p>{groups.length ? "No matching groups." : "No groups yet. Choose New group to start your first one."}</p>}
         </section>}
         {tab !== 1 && <section>
           <div className="sectionTitle"><h2>{tab ? "All expenses" : "Recent activity"}</h2>
@@ -177,11 +253,18 @@ export default function Dashboard() {
         </section>}
       </div>
     </div>
+    {creating && <NewGroup demo={demo} close={() => setCreating(false)} created={item => {
+      setAccount({ ...account, groups: [item, ...groups] });
+      setCreating(false);
+      navigate(1);
+      open(item);
+    }} />}
     <dialog ref={dialog} aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
       {group && <article>
         <div className={"cover " + group.biome}><button aria-label="Close" onClick={() => dialog.current?.close()}><X /></button></div>
         <div className="ledger">
           <small>{group.members} {group.members === 1 ? "member" : "members"} {demo && " / Sample group"}</small><h2 id="group-title">{group.name}</h2>
+          {!!group.target_amount && <p>Fund goal <b>{display(group.target_amount)}</b></p>}
           <div className="detail"><span>{status(group.balance)} <b>{!!group.balance && display(group.balance)}</b></span>
             <span>Group spend <b>{display(group.expenses.reduce((s, item) => s + item.amount, 0))}</b></span></div>
           {group.expenses.length ? <>

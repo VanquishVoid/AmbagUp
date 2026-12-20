@@ -28,7 +28,8 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 
 ### Clark · Groups, expenses and settlement
 
-- [ ] Replace device-only invitations with atomic room and owner creation, invite links, QR codes and idempotent joining. Persist memberships and enforce roles on every HTTP and socket action. Supply a development room with three test accounts for Marnol.
+- [x] Add dashboard group creation through `POST /api/groups` and keep landing-page invitations sample-only.
+- [ ] Verify group creation against staging. Move the room and creator membership writes into a single database transaction. Add invite links, QR codes and idempotent joining. Enforce roles on every HTTP and socket action. Supply a development room with three test accounts for Marnol.
 - [ ] Connect the project lead’s group workspace to the services in section 5. Persist the money pot, chat, polls, reminders and expense cards. Reconnect without duplicates and sync activity and balances across devices.
 - [ ] Build a shared manual and AI-assisted expense editor. Implement the split modes and ledger in section 6, including rounding, corrections, proof uploads, treasury approval, payment details, exports and badges. Keep payment proofs private.
 - [ ] Validate membership, shares and outstanding amounts on the server. Make verification atomic and idempotent. Refresh the group and dashboard after changes. Provide loading, empty, error and retry states.

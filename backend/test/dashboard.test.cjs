@@ -8,6 +8,39 @@ const { balance, default: dashboard } = require("../dist/routes/dashboard");
 const { userRepository } = require("../dist/repositories/userRepository");
 const { signSessionToken } = require("../dist/utils/authCrypto");
 const db = require("../dist/lib/supabase");
+const { createGroup } = require("../dist/routes/dashboard");
+
+test("group writes bind the signed-in owner and clean up a failed membership", async t => {
+  const account = { id: "creator", sub: "creator", email: "creator@example.invalid" };
+  t.mock.method(userRepository, "findByEmail", async () => account);
+  const original = db.supabaseAdmin;
+  t.after(() => { db.supabaseAdmin = original; });
+  const writes = [];
+  let fail = false;
+  db.supabaseAdmin = { from(table) {
+    return {
+      insert(row) {
+        writes.push([table, row]);
+        return { error: fail && table === "room_members" ? { code: "failed" } : null };
+      },
+      select() { return this; },
+      match() { return this; },
+      limit() { return { data: [] }; },
+      delete() { return { match: row => writes.push(["delete", row]) }; },
+    };
+  } };
+  const req = { get: () => "Bearer " + signSessionToken(account),
+    body: { name: "Lunch", biome: "foodtrip", target_amount: 0, created_by: "other" } };
+  const res = { set() {}, status(code) { this.code = code; return this; }, json(value) { this.value = value; } };
+  await createGroup(req, res);
+  assert.equal(res.code, 201);
+  assert.equal(writes[0][1].created_by, "creator");
+  assert.deepEqual(writes[1], ["room_members", { room_id: res.value.group.id, user_id: "creator", role: "owner" }]);
+  fail = true;
+  await createGroup(req, res);
+  assert.equal(res.code, 503);
+  assert.deepEqual(writes[4], ["delete", { id: writes[2][1].id, created_by: "creator" }]);
+});
 
 const expense = { id: "1", paid_by: "a", total_amount: 12.3, splits: { a: 6.15, b: 6.15 } };
 const payment = { user_id: "b", expense_id: "1", status: "verified", amount: 5 };

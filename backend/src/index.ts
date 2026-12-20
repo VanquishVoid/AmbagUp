@@ -1,6 +1,6 @@
 import "dotenv/config";
 import cors from "cors";
-import dashboard from "./routes/dashboard";
+import dashboard, { createGroup } from "./routes/dashboard";
 import google from "./routes/google";
 import dotenv from "dotenv";
 import express from "express";
@@ -21,6 +21,7 @@ app.use(cors({ origin: FRONTEND_URL }));
 app.use(express.json());
 app.use("/api/auth", google, authRouter);
 app.get("/api/dashboard", dashboard);
+app.post("/api/groups", createGroup);
 
 const io = new Server(server, {
   cors: {

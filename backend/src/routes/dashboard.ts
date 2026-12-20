@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { randomUUID } from "node:crypto";
 import { supabaseAdmin } from "../lib/supabase";
 import { userRepository } from "../repositories/userRepository";
 import { verifySessionToken } from "../utils/authCrypto";
@@ -63,20 +64,71 @@ function byRoom<T extends { room_id: string }>(rows: T[]) {
   return index;
 }
 
+async function account(req: Request) {
+  const header = req.get("Authorization");
+  const session = header?.startsWith("Bearer ") && verifySessionToken(header.slice(7));
+  const user = session && await userRepository.findByEmail(session.email);
+  return session && user && user.id === session.sub ? user : null;
+}
+
+const localGroups = new Map<string, Array<{ id: string; name: string; biome: string; target_amount: number }>>();
+
+export async function createGroup(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  try {
+    const user = await account(req);
+    if (!user) {
+      res.status(401).json({ error: "Sign in again to create a group." });
+      return;
+    }
+    const { name, biome, target_amount: goal } = req.body ?? {};
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 60 ||
+        !["beach", "foodtrip", "class"].includes(biome) ||
+        !Number.isFinite(cents(goal)) || goal > 999999999) {
+      res.status(400).json({ error: "Enter a name, cover and valid peso goal." });
+      return;
+    }
+    const room = { id: "rm_" + randomUUID().replace(/-/g, ""), name: name.trim(), biome, target_amount: goal };
+    const db = supabaseAdmin;
+    if (db) {
+      const saved = await db.from("rooms").insert({ ...room, created_by: user.id });
+      if (saved.error) throw saved.error;
+      const membership = { room_id: room.id, user_id: user.id };
+      const added = await db.from("room_members").insert({ ...membership, role: "owner" });
+      if (added.error) {
+        // Some schemas create the membership via a trigger. Check before compensating.
+        const existing = await db.from("room_members").select("id").match(membership).limit(1);
+        if (existing.error) throw existing.error;
+        if (!existing.data.length) {
+          const fallback = added.error.code === "23514" ? await db.from("room_members").insert(membership) : added;
+          if (fallback.error) {
+            await db.from("rooms").delete().match({ id: room.id, created_by: user.id });
+            throw fallback.error;
+          }
+        }
+      }
+    } else {
+      localGroups.set(user.id, [room, ...(localGroups.get(user.id) ?? [])]);
+    }
+    res.status(201).json({ group: { ...room, members: 1, balance: 0, expenses: [] } });
+  } catch {
+    res.status(503).json({ error: "Couldn’t save the group. Refresh your groups before retrying." });
+  }
+}
+
 export default async function dashboard(req: Request, res: Response) {
   res.set("Cache-Control", "private, no-store");
   try {
-    const header = req.get("Authorization");
-    const session = header?.startsWith("Bearer ") && verifySessionToken(header.slice(7));
-    const user = session && await userRepository.findByEmail(session.email);
-    if (!session || !user || user.id !== session.sub) {
+    const user = await account(req);
+    if (!user) {
       res.status(401).json({ error: "Sign in to view your groups." });
       return;
     }
     const db = supabaseAdmin;
     const empty = { name: user.name, groups: [] };
     if (!db) {
-      res.json(empty);
+      res.json({ name: user.name, groups: (localGroups.get(user.id) ?? []).map(room =>
+        ({ ...room, members: 1, balance: 0, expenses: [] })) });
       return;
     }
     const exact = { count: "exact" } as const;
@@ -87,7 +139,7 @@ export default async function dashboard(req: Request, res: Response) {
       return;
     }
     const [rooms, members, expenses, payments] = await Promise.all([
-      db.from("rooms").select("id,name,biome", exact).in("id", ids).order("updated_at", { ascending: false }).then(complete),
+      db.from("rooms").select("id,name,biome,target_amount", exact).in("id", ids).order("updated_at", { ascending: false }).then(complete),
       db.from("room_members").select("room_id", exact).in("room_id", ids).then(complete),
       db.from("expenses").select("id,room_id,title,total_amount,splits,paid_by,created_at", exact).in("room_id", ids).order("created_at", { ascending: false }).then(complete),
       db.from("payments").select("room_id,expense_id,user_id,amount,status", exact).in("room_id", ids).then(complete),

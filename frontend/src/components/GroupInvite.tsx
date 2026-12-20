@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
-import { ArrowUpRight, Check, Copy, Minus, Plus } from "lucide-react";
+import { ArrowUpRight, Minus, Plus } from "lucide-react";
 import "./group-invite.css";
 import Wordmark from "./Wordmark";
 
 type Group = { name: string; count: number; goal: number };
-const storageKey = "ambagup_local_groups";
+
 
 function readGroup(value: unknown): Group | null {
   if (!value || typeof value !== "object") return null;
@@ -18,26 +18,16 @@ function readGroup(value: unknown): Group | null {
   return { name: name.trim(), count: Number(count), goal: Number(goal) };
 }
 
-function savedGroups(): Group[] {
-  const data: unknown = JSON.parse(localStorage.getItem(storageKey) || "[]");
-  if (!Array.isArray(data)) throw new Error("Invalid saved groups");
-  return data.map(readGroup).filter((group): group is Group => group !== null);
-}
 
 const php = (amount: number) => "₱" + amount.toLocaleString("en-PH", { maximumFractionDigits: 2 });
 
 export default function GroupInvite() {
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [selected, setSelected] = useState(-1);
-  const [name, setName] = useState("");
+  const [group, setGroup] = useState<Group | null>(null);
+  const [name, setName] = useState("Cebu weekend");
   const [count, setCount] = useState("4");
-  const [goal, setGoal] = useState("");
+  const [goal, setGoal] = useState("16160");
   const [message, setMessage] = useState("");
-  const [draft, setDraft] = useState<Group | null>(null);
-  const [issued, setIssued] = useState(false);
-  const inviteText = useRef<HTMLTextAreaElement>(null);
   const reduced = useReducedMotion();
-  const group = groups[selected];
   const numericCount = Number(count);
   const estimate = Number(goal) >= 1 && numericCount >= 2 && numericCount <= 1000
     ? php(Number(goal) / numericCount) : "—";
@@ -45,18 +35,6 @@ export default function GroupInvite() {
     ? `You’re invited to ${group.name}! We’re aiming for ${php(group.goal)} between ${group.count} people, about ${php(group.goal / group.count)} each. Reply here if you’re in!`
     : "";
 
-  function refreshDraft() {
-    try {
-      setDraft(readGroup(JSON.parse(localStorage.getItem("ambagup_draft") || "null")));
-    } catch { setDraft(null); }
-  }
-
-  useEffect(() => {
-    try { setGroups(savedGroups()); } catch { /* Saving will report unavailable storage. */ }
-    refreshDraft();
-    window.addEventListener("ambagup:draft", refreshDraft);
-    return () => window.removeEventListener("ambagup:draft", refreshDraft);
-  }, []);
 
   function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -65,49 +43,15 @@ export default function GroupInvite() {
       setMessage("Enter a group name, a goal and at least two people.");
       return;
     }
-    try {
-      const next = [entry, ...savedGroups()];
-      localStorage.setItem(storageKey, JSON.stringify(next));
-      setGroups(next);
-      setSelected(0);
-      setIssued(true);
-      setMessage("Group saved in this browser.");
-      setName("");
-      setGoal("");
-      setCount("4");
-    } catch {
-      setMessage("Couldn’t save the group. Check your browser storage and try again.");
-    }
+    setGroup(entry);
+    setMessage("");
   }
-
-  async function copyInvitation() {
-    try {
-      await navigator.clipboard.writeText(invitation);
-      setMessage("Invitation copied. Paste it into your group chat.");
-    } catch {
-      inviteText.current?.select();
-      setMessage("Copy the selected invitation text to share it.");
-    }
-  }
-
   return (
     <section id="create" className="closing" aria-labelledby="invite-heading">
       <div className="closing-copy">
         <h2 id="invite-heading">Your <br />turn<span>.</span></h2>
-        <p>Get your friends in on the plan. Make a group and copy the invite into your chat.</p>
-        {groups.length > 0 && (
-          <select className="saved-groups" aria-label="Open a saved group" value={selected}
-            onChange={e => {
-              setSelected(Number(e.target.value));
-              setIssued(false);
-              setMessage("");
-            }}>
-            <option value="-1">New group</option>
-            {groups.map((item, i) => (
-              <option key={i} value={i}>{item.name} · {php(item.goal)} / {item.count} people</option>
-            ))}
-          </select>
-        )}
+        <p>Preview an invitation. To create a real group, open your dashboard.</p>
+        <a className="fund-button" href="/dashboard">Open dashboard <ArrowUpRight /></a>
       </div>
       <div className="pass-stage">
         <motion.div className="pass-motion"
@@ -127,23 +71,14 @@ export default function GroupInvite() {
           }}>
             <div className="pass-top">
               <Wordmark />
-              <span className="pass-code">GROUP PASS &nbsp; / &nbsp; {group ? "ISSUED" : "DRAFT"}</span>
+              <span className="pass-code">SAMPLE PASS</span>
             </div>
             <div className="pass-body">
               {group ? (
                 <div className="pass-result">
                   <h3>{group.name}</h3>
-                  <label>Invitation text
-                    <textarea readOnly ref={inviteText} value={invitation} onFocus={e => e.target.select()} />
-                  </label>
-                  <button className="fund-button" onClick={copyInvitation}>
-                    {message.startsWith("Invitation copied") ? <Check /> : <Copy />} Copy invite
-                  </button>
-                  <button className="pass-link" onClick={() => {
-                    setSelected(-1);
-                    setMessage("");
-                    setIssued(false);
-                  }}>Create another group</button>
+                  <label>Sample invitation<textarea readOnly value={invitation} /></label>
+                  <button className="fund-button" onClick={() => setGroup(null)}>Edit sample</button>
                 </div>
               ) : (
                 <form onSubmit={create} onChange={() => setMessage("")}>
@@ -169,20 +104,15 @@ export default function GroupInvite() {
                     </div>
                   </div>
                   <div className="pass-estimate">Estimated share <output>{estimate}</output></div>
-                  <button className="fund-button" type="submit">Create group <ArrowUpRight /></button>
-                  {draft && <button type="button" className="pass-link" onClick={() => {
-                    setName(draft.name);
-                    setCount(String(draft.count));
-                    setGoal(String(draft.goal));
-                    setMessage("");
-                  }}>Use saved fund details</button>}
+                  <button className="fund-button" type="submit">Preview invite <ArrowUpRight /></button>
+
                 </form>
               )}
-              <p role="status">{message || "Saved on this device only. No live join link yet."}</p>
+              <p role="status">{message || "Sample only. Nothing is saved or sent."}</p>
             </div>
-            <div className="pass-stub" key={issued ? "torn" : "attached"} data-issued={issued}>
+            <div className="pass-stub" key={group ? "torn" : "attached"} data-issued={!!group}>
               <div className="barcode" aria-hidden="true" />
-              <strong>{group ? "YOU’RE IN!" : "ADMIT " + (count || "—")}</strong>
+              <strong>{group ? "SAMPLE" : "ADMIT " + (count || "—")}</strong>
             </div>
           </div>
         </motion.div>

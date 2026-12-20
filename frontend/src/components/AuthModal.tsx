@@ -27,6 +27,42 @@ const screens = {
 };
 type View = keyof typeof screens;
 type Session = { user: AuthUser; token: string };
+
+// Only login is safe to replay after a dropped response. Never repeat account creation.
+async function sendAuth(endpoint: string, body: unknown, signal: AbortSignal) {
+  const attempts = endpoint === "login" ? 2 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 500));
+    if (signal.aborted) throw signal.reason;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, 12000);
+    let response: Response;
+    let data;
+    try {
+      response = await fetch("/api/auth/" + endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      data = await response.json();
+    } catch {
+      if (signal.aborted || !navigator.onLine) break;
+      continue;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+    }
+    if (!response.ok) throw new Error(data.error || "Please try again.");
+    return data;
+  }
+  throw new Error(navigator.onLine
+    ? "The AmbagUp account service didn’t respond. Please try again in a moment."
+    : "You’re offline. Reconnect and try again.");
+}
 const providers = ["Google", "Facebook", "Discord"] as const;
 const colors = { Sky: "#38bdf8", Gold: "#fbbf24", Mint: "#4ade80", Pink: "#f472b6", Violet: "#a78bfa", Orange: "#fb923c" };
 
@@ -160,14 +196,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
       : view === "login" ? { email, password }
       : view === "forgot" ? { email } : { email, code, newPassword: password };
     try {
-      const response = await fetch(`/api/auth/${endpoint}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Please try again.");
+      const data = await sendAuth(endpoint, body, controller.signal);
       if (provider === "Google") {
         if (location.origin !== data.origin) {
           location.assign(data.origin + "/?login=1");

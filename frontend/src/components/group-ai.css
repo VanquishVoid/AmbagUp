@@ -1,0 +1,263 @@
+/* Group Room Tabs + AI Chat, Payment Proof, Treasurer Review & Group Summary Panels */
+
+.dash dialog.group-room-dialog {
+  width: min(94%, 760px);
+  max-height: 92dvh;
+  overflow-y: auto;
+}
+
+.dash .room-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dash .room-tabs button {
+  margin-left: 0;
+  border-radius: 30px;
+  padding: 9px 15px;
+  font-size: 13px;
+  font-weight: 800;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  gap: 6px;
+}
+
+.dash .room-tabs button[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+
+.gai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 18px;
+}
+
+.gai-card {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gai-card-accent {
+  border: 1px solid var(--ink);
+  background: color-mix(in srgb, var(--lime) 14%, var(--bg));
+}
+
+.gai-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gai-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dash .gai-chip {
+  margin-left: 0;
+  padding: 6px 11px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+
+.dash .gai-chip:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.dash .gai-textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font: 600 14px/1.4 DM, sans-serif;
+}
+
+.dash .gai-textarea:focus {
+  outline: 2px solid #8876ff;
+  outline-offset: 1px;
+}
+
+.gai-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash .gai-btn-primary {
+  margin-left: 0;
+  background: var(--lime);
+  color: #10110e;
+  padding: 10px 18px;
+  border-radius: 30px;
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.dash .gai-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dash .gai-btn-secondary {
+  margin-left: 0;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 9px 15px;
+  border-radius: 30px;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.dash .gai-btn-danger {
+  margin-left: 0;
+  background: color-mix(in srgb, #ef4444 14%, transparent);
+  color: #b91c1c;
+  border: 1px solid color-mix(in srgb, #ef4444 45%, var(--line));
+  padding: 9px 15px;
+  border-radius: 30px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.dash.night .gai-btn-danger {
+  color: #fca5a5;
+}
+
+/* Status pills */
+.gai-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font: 700 11px/1.2 monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.gai-status.pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.gai-status.approved {
+  background: var(--lime);
+  color: #10110e;
+}
+
+.gai-status.rejected {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.gai-status.neutral {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--ink);
+}
+
+/* Summary stats grid */
+.gai-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gai-stat {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+
+.gai-stat small {
+  font: 700 10px/1.2 monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  margin-bottom: 6px;
+}
+
+.gai-stat strong {
+  font: 400 26px/1.1 Anton, sans-serif;
+  margin: 0;
+  letter-spacing: 0;
+}
+
+.gai-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.gai-member-row:last-child {
+  border-bottom: 0;
+}
+
+.gai-payment-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gai-reject-box {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.gai-reject-box input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.gai-narrative {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink);
+  margin: 0;
+}
+
+@media (max-width: 600px) {
+  .dash dialog.group-room-dialog {
+    width: 100%;
+    max-width: 100%;
+    margin: auto 0 0;
+    border-radius: 22px 22px 0 0;
+  }
+
+  .gai-stats-grid {
+    grid-template-columns: 1fr;
+  }
+}

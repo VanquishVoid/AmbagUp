@@ -9,6 +9,7 @@ import { Server } from "socket.io";
 import authRouter from "./routes/auth";
 import aiRouter from "./routes/ai";
 import expensesRouter from "./routes/expenses";
+import paymentsRouter from "./routes/payments";
 import { isSupabaseConfigured } from "./lib/supabase";
 
 dotenv.config();
@@ -24,6 +25,7 @@ app.use(express.json());
 app.use("/api/auth", google, authRouter);
 app.use("/api/ai", aiRouter);
 app.use("/api/expenses", expensesRouter);
+app.use("/api/payments", paymentsRouter);
 app.get("/api/dashboard", dashboard);
 
 const io = new Server(server, {

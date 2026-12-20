@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3 } from "lucide-react";
 import Wordmark from "@/components/Wordmark";
 import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
+import GroupAiChatPanel from "@/components/GroupAiChatPanel";
+import RepaymentsPanel from "@/components/RepaymentsPanel";
+import GroupSummaryPanel from "@/components/GroupSummaryPanel";
 import "@/components/landing.css";
 import "./dashboard.css";
 
@@ -45,6 +48,7 @@ export default function Dashboard() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [group, setGroup] = useState<Group>();
+  const [roomTab, setRoomTab] = useState<"expenses" | "chat" | "repayments" | "summary">("expenses");
   const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual" }>({ open: false, mode: "scan" });
   const dialog = useRef<HTMLDialogElement>(null);
 
@@ -97,6 +101,7 @@ export default function Dashboard() {
         roomId: payload.roomId,
         title: payload.title,
         totalAmount: payload.totalAmount,
+        date: payload.date,
       }),
     });
 
@@ -165,7 +170,7 @@ export default function Dashboard() {
     localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
     setHidden(!hidden);
   }}>{hidden ? <EyeOff /> : <Eye />}</button>;
-  const open = (g: Group) => { setGroup(g); dialog.current?.showModal(); };
+  const open = (g: Group) => { setGroup(g); setRoomTab("expenses"); dialog.current?.showModal(); };
   const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
     const Icon = icons[i];
     return <button key={label} aria-current={tab === i ? "page" : undefined} onClick={() => {
@@ -239,25 +244,71 @@ export default function Dashboard() {
         </section>}
       </div>
     </div>
-    <dialog ref={dialog} aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
+    <dialog ref={dialog} className="group-room-dialog" aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
       {group && <article>
         <div className={"cover " + group.biome}><button aria-label="Close" onClick={() => dialog.current?.close()}><X /></button></div>
         <div className="ledger">
           <small>{group.members} {group.members === 1 ? "member" : "members"} {demo && " / Sample group"}</small><h2 id="group-title">{group.name}</h2>
           <div className="detail"><span>{status(group.balance)} <b>{!!group.balance && display(group.balance)}</b></span>
             <span>Group spend <b>{display(group.expenses.reduce((s, item) => s + item.amount, 0))}</b></span></div>
-          <div className="ledger-actions">
-            <button type="button" className="ledger-scan-btn" onClick={() => setScanModal({ open: true, mode: "scan" })}>
-              <ScanLine />Scan Receipt
+
+          <div className="room-tabs" role="tablist" aria-label="Group Room sections">
+            <button type="button" role="tab" aria-selected={roomTab === "expenses"} onClick={() => setRoomTab("expenses")}>
+              <ReceiptText size={15} />Expenses
             </button>
-            <button type="button" className="ledger-manual-btn" onClick={() => setScanModal({ open: true, mode: "manual" })}>
-              <Plus />Add expense
+            <button type="button" role="tab" aria-selected={roomTab === "chat"} onClick={() => setRoomTab("chat")}>
+              <MessageSquareText size={15} />AI Chat
+            </button>
+            <button type="button" role="tab" aria-selected={roomTab === "repayments"} onClick={() => setRoomTab("repayments")}>
+              <ShieldCheck size={15} />Repayments
+            </button>
+            <button type="button" role="tab" aria-selected={roomTab === "summary"} onClick={() => setRoomTab("summary")}>
+              <BarChart3 size={15} />Summary
             </button>
           </div>
-          {group.expenses.length ? <>
-            <div className="ledgerHeading">Expenses <span>{group.expenses.length}</span></div>
-            {entries(group.expenses)}
-          </> : <p>No expenses yet.</p>}
+
+          {roomTab === "expenses" && (
+            <>
+              <div className="ledger-actions">
+                <button type="button" className="ledger-scan-btn" onClick={() => setScanModal({ open: true, mode: "scan" })}>
+                  <ScanLine />Scan Receipt
+                </button>
+                <button type="button" className="ledger-manual-btn" onClick={() => setScanModal({ open: true, mode: "manual" })}>
+                  <Plus />Add expense
+                </button>
+              </div>
+              {group.expenses.length ? <>
+                <div className="ledgerHeading">Expenses <span>{group.expenses.length}</span></div>
+                {entries(group.expenses)}
+              </> : <p>No expenses yet.</p>}
+            </>
+          )}
+
+          {roomTab === "chat" && (
+            <GroupAiChatPanel
+              roomId={group.id}
+              demo={demo}
+              onConfirmExpense={handleConfirmExpense}
+              onSwitchToManualExpense={() => setScanModal({ open: true, mode: "manual" })}
+            />
+          )}
+
+          {roomTab === "repayments" && (
+            <RepaymentsPanel
+              roomId={group.id}
+              demo={demo}
+              onRepaymentUpdated={() => refreshDashboard(group.id)}
+            />
+          )}
+
+          {roomTab === "summary" && (
+            <GroupSummaryPanel
+              roomId={group.id}
+              roomName={group.name}
+              demo={demo}
+              demoExpenses={group.expenses}
+            />
+          )}
         </div>
       </article>}
     </dialog>

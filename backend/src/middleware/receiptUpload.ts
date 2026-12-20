@@ -42,53 +42,56 @@ const upload = multer({
 });
 
 /**
- * Express middleware that parses a single multipart receipt image upload into memory.
- * Rejects oversized payloads and malformed multipart requests with consistent JSON errors.
+ * Factory for single-image multipart upload middleware (reused for receipts & payment proofs).
  */
-export function uploadReceiptMiddleware(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): void {
-  upload.single("receipt")(req, res, (err: unknown) => {
-    if (!err) {
-      next();
-      return;
-    }
-
-    if (err instanceof multer.MulterError) {
-      if (err.code === "LIMIT_FILE_SIZE") {
-        sendApiError(
-          res,
-          413,
-          "IMAGE_TOO_LARGE",
-          `Receipt image exceeds the maximum allowed size of ${MAX_RECEIPT_FILE_SIZE_BYTES / (1024 * 1024)} MB.`,
-          { canRetry: true, canUseManualEntry: true }
-        );
+export function createImageUploadMiddleware(fieldName: string, label = "image") {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    upload.single(fieldName)(req, res, (err: unknown) => {
+      if (!err) {
+        next();
         return;
       }
 
-      if (err.code === "LIMIT_UNEXPECTED_FILE" || err.code === "LIMIT_FILE_COUNT") {
-        sendApiError(
-          res,
-          400,
-          "INVALID_UPLOAD_FIELD",
-          "Please upload a single receipt image using the 'receipt' form field.",
-          { canRetry: true, canUseManualEntry: true }
-        );
-        return;
-      }
-    }
+      if (err instanceof multer.MulterError) {
+        if (err.code === "LIMIT_FILE_SIZE") {
+          sendApiError(
+            res,
+            413,
+            "IMAGE_TOO_LARGE",
+            `Uploaded ${label} exceeds the maximum allowed size of ${MAX_RECEIPT_FILE_SIZE_BYTES / (1024 * 1024)} MB.`,
+            { canRetry: true, canUseManualEntry: true }
+          );
+          return;
+        }
 
-    sendApiError(
-      res,
-      400,
-      "UPLOAD_FAILED",
-      "Could not process the uploaded file. Please try again.",
-      { canRetry: true, canUseManualEntry: true }
-    );
-  });
+        if (err.code === "LIMIT_UNEXPECTED_FILE" || err.code === "LIMIT_FILE_COUNT") {
+          sendApiError(
+            res,
+            400,
+            "INVALID_UPLOAD_FIELD",
+            `Please upload a single ${label} using the '${fieldName}' form field.`,
+            { canRetry: true, canUseManualEntry: true }
+          );
+          return;
+        }
+      }
+
+      sendApiError(
+        res,
+        400,
+        "UPLOAD_FAILED",
+        "Could not process the uploaded file. Please try again.",
+        { canRetry: true, canUseManualEntry: true }
+      );
+    });
+  };
 }
+
+/**
+ * Express middleware that parses a single multipart receipt image upload into memory.
+ */
+export const uploadReceiptMiddleware = createImageUploadMiddleware("receipt", "receipt image");
+export const uploadPaymentProofMiddleware = createImageUploadMiddleware("proof", "payment proof image");
 
 function detectImageSignature(buffer: Buffer): SupportedReceiptMimeType | null {
   if (buffer.length < 12) return null;

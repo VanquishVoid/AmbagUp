@@ -7,8 +7,11 @@ export interface AuthenticatedRequest extends Request {
   authUser?: UserRecord;
 }
 
+export type RoomRole = "owner" | "treasurer" | "member";
+
 export interface RoomAccessCheckResult {
   allowed: boolean;
+  role?: RoomRole;
   reason?: "not_found" | "forbidden" | "db_unavailable";
 }
 
@@ -88,10 +91,10 @@ export const verifyRoomAccess: RoomAccessChecker = async (
   const [membershipRes, roomRes] = await Promise.all([
     db
       .from("room_members")
-      .select("room_id")
+      .select("room_id, role")
       .eq("room_id", roomId)
       .eq("user_id", userId)
-      .maybeSingle<{ room_id: string }>(),
+      .maybeSingle<{ room_id: string; role: RoomRole }>(),
     db
       .from("rooms")
       .select("id, created_by")
@@ -107,8 +110,12 @@ export const verifyRoomAccess: RoomAccessChecker = async (
     return { allowed: false, reason: "not_found" };
   }
 
-  if (membershipRes.data || roomRes.data.created_by === userId) {
-    return { allowed: true };
+  if (roomRes.data.created_by === userId) {
+    return { allowed: true, role: "owner" };
+  }
+
+  if (membershipRes.data) {
+    return { allowed: true, role: membershipRes.data.role || "member" };
   }
 
   return { allowed: false, reason: "forbidden" };

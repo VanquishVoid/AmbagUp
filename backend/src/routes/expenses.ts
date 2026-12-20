@@ -45,7 +45,7 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res: Response) =
     return;
   }
 
-  const { roomId, title, totalAmount } = req.body ?? {};
+  const { roomId, title, totalAmount, date, category, paidBy } = req.body ?? {};
 
   const cleanRoomId = typeof roomId === "string" ? roomId.trim() : "";
   const cleanTitle = typeof title === "string" ? title.trim().slice(0, 160) : "";
@@ -98,20 +98,51 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res: Response) =
       memberIds.push(user.id);
     }
 
+    const resolvedPaidBy =
+      typeof paidBy === "string" && memberIds.includes(paidBy.trim())
+        ? paidBy.trim()
+        : user.id;
+    const cleanDate =
+      typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
+        ? date.trim()
+        : null;
+    const cleanCategory =
+      typeof category === "string" && category.trim()
+        ? category.trim().slice(0, 60)
+        : null;
+
+    // Detect possible duplicate expense (flag only; never silently delete/block confirmed submission)
+    const { data: dupRows } = await db
+      .from("expenses")
+      .select("id, title")
+      .eq("room_id", cleanRoomId)
+      .eq("total_amount", roundedTotal)
+      .limit(10);
+    const possibleDuplicate = Boolean(
+      dupRows?.some(
+        (r) => String(r.title || "").trim().toLowerCase() === cleanTitle.toLowerCase()
+      )
+    );
+
     const splits = buildEqualSplits(memberIds, roundedTotal);
+    const confirmedAt = new Date().toISOString();
 
     const { data: created, error: insertErr } = await db
       .from("expenses")
       .insert({
         room_id: cleanRoomId,
         created_by: user.id,
-        paid_by: user.id,
+        paid_by: resolvedPaidBy,
+        confirmed_by: user.id,
+        confirmed_at: confirmedAt,
+        expense_date: cleanDate,
+        category: cleanCategory,
         title: cleanTitle,
         total_amount: roundedTotal,
         split_mode: "equal",
         splits,
       })
-      .select("id, room_id, title, total_amount, paid_by, created_at")
+      .select("id, room_id, title, total_amount, paid_by, confirmed_by, confirmed_at, expense_date, category, created_at")
       .single();
 
     if (insertErr || !created) {
@@ -122,17 +153,21 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res: Response) =
     // Touch room updated_at so recently active groups float to top
     await db
       .from("rooms")
-      .update({ updated_at: new Date().toISOString() })
+      .update({ updated_at: confirmedAt })
       .eq("id", cleanRoomId);
 
     res.status(201).json({
       success: true,
+      possibleDuplicate,
       expense: {
         id: created.id,
         roomId: created.room_id,
         title: created.title,
         amount: Number(created.total_amount),
-        date: created.created_at,
+        date: created.expense_date || created.created_at,
+        category: created.category ?? null,
+        confirmedBy: created.confirmed_by ?? user.id,
+        confirmedAt: created.confirmed_at ?? confirmedAt,
         mine: created.paid_by === user.id,
       },
     });

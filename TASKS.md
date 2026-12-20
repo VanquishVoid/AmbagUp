@@ -17,7 +17,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 
 ### Marnol · AI integration and account services
 
-- [ ] **First priority with the project owner** — Enable Google in Supabase Auth with the Google web client ID and secret. Register Supabase’s callback in Google Cloud. Allow the exact `FRONTEND_URL` followed by `/?login=1` in Supabase, including `http://127.0.0.1:3012/?login=1` for this preview. Set the server’s `SUPABASE_PUBLISHABLE_KEY`. Keep secrets out of Git. The app already starts PKCE and exchanges the code at `POST /api/auth/google`. Verify first login, returning users, cancellation and email collisions. Never auto-link a password account.
+- [x] **First priority with the project owner** — Enable Google in Supabase Auth with the Google web client ID and secret. Register Supabase’s callback in Google Cloud. Allow the exact `FRONTEND_URL` followed by `/?login=1` in Supabase, including `http://127.0.0.1:3012/?login=1` for this preview. Set the server’s `SUPABASE_PUBLISHABLE_KEY`. Keep secrets out of Git. The app already starts PKCE and exchanges the code at `POST /api/auth/google`. Verify first login, returning users, cancellation and email collisions. Never auto-link a password account.
 - [ ] Verify email registration, duplicate email handling, sign-out and sign-in with a dedicated staging account and confirm the dashboard opens after reload. Set the frontend build’s `API_URL` to the Express origin for the same-origin `/api` proxy.
 
 - [ ] Replace the sample response at `POST /api/ai/scan-receipt` with server-side Gemini integration. Require authentication and room membership, restrict file types and sizes, rate-limit uploads and keep credentials and receipt contents out of client bundles and logs.

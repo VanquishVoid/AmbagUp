@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine } from "lucide-react";
 import Wordmark from "@/components/Wordmark";
+import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
 import "@/components/landing.css";
 import "./dashboard.css";
 
@@ -44,7 +45,68 @@ export default function Dashboard() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [group, setGroup] = useState<Group>();
+  const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual" }>({ open: false, mode: "scan" });
   const dialog = useRef<HTMLDialogElement>(null);
+
+  async function refreshDashboard(selectedGroupId?: string) {
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) return;
+    const response = await fetch("/api/dashboard", {
+      headers: { Authorization: "Bearer " + token },
+    });
+    if (response.ok) {
+      const next: Account = await response.json();
+      setAccount(next);
+      if (selectedGroupId) {
+        const updated = next.groups.find(g => g.id === selectedGroupId);
+        if (updated) setGroup(updated);
+      }
+    }
+  }
+
+  async function handleConfirmExpense(payload: ConfirmedExpensePayload) {
+    if (demo) {
+      const nextExpense: Expense = {
+        title: payload.title,
+        amount: payload.totalAmount,
+        date: payload.date,
+        mine: true,
+      };
+      setAccount(prev => {
+        if (!prev) return prev;
+        const groups = prev.groups.map(g =>
+          g.id === payload.roomId ? { ...g, expenses: [nextExpense, ...g.expenses] } : g
+        );
+        const updated = groups.find(g => g.id === payload.roomId);
+        if (updated) setGroup(updated);
+        return { ...prev, groups };
+      });
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) throw new Error("Your session expired. Please sign in again.");
+
+    const response = await fetch("/api/expenses", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + token,
+      },
+      body: JSON.stringify({
+        roomId: payload.roomId,
+        title: payload.title,
+        totalAmount: payload.totalAmount,
+      }),
+    });
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.success) {
+      throw new Error(data?.error?.message || "Could not save the expense. Please try again.");
+    }
+
+    await refreshDashboard(payload.roomId);
+  }
 
   useEffect(() => {
     setDark(localStorage.getItem("ambagup_theme") === "dark");
@@ -184,6 +246,14 @@ export default function Dashboard() {
           <small>{group.members} {group.members === 1 ? "member" : "members"} {demo && " / Sample group"}</small><h2 id="group-title">{group.name}</h2>
           <div className="detail"><span>{status(group.balance)} <b>{!!group.balance && display(group.balance)}</b></span>
             <span>Group spend <b>{display(group.expenses.reduce((s, item) => s + item.amount, 0))}</b></span></div>
+          <div className="ledger-actions">
+            <button type="button" className="ledger-scan-btn" onClick={() => setScanModal({ open: true, mode: "scan" })}>
+              <ScanLine />Scan Receipt
+            </button>
+            <button type="button" className="ledger-manual-btn" onClick={() => setScanModal({ open: true, mode: "manual" })}>
+              <Plus />Add expense
+            </button>
+          </div>
           {group.expenses.length ? <>
             <div className="ledgerHeading">Expenses <span>{group.expenses.length}</span></div>
             {entries(group.expenses)}
@@ -191,5 +261,16 @@ export default function Dashboard() {
         </div>
       </article>}
     </dialog>
+    {group && (
+      <ReceiptScanModal
+        isOpen={scanModal.open}
+        initialMode={scanModal.mode}
+        roomId={group.id}
+        roomName={group.name}
+        demo={demo}
+        onClose={() => setScanModal(prev => ({ ...prev, open: false }))}
+        onConfirmExpense={handleConfirmExpense}
+      />
+    )}
   </main>;
 }

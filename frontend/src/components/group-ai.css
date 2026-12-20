@@ -118,6 +118,127 @@
   font-weight: 850;
 }
 
+.gchat-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 270px;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 3%, var(--bg));
+}
+
+.gchat-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 92px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.gchat-msg {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 86%;
+}
+
+.gchat-msg.mine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.gchat-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.gchat-meta strong {
+  font: 800 11px/1.2 DM, sans-serif;
+  text-transform: none;
+  margin: 0;
+  color: var(--ink);
+}
+
+.gchat-bubble {
+  padding: 9px 13px;
+  border-radius: 14px 14px 14px 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.gchat-msg.mine .gchat-bubble {
+  border-radius: 14px 14px 4px 14px;
+  background: var(--lime);
+  border-color: #10110e;
+  color: #10110e;
+}
+
+.gchat-msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dash .gchat-mini-btn {
+  margin-left: 0;
+  padding: 3px 8px;
+  border-radius: 14px;
+  font-size: 11px;
+  font-weight: 750;
+  gap: 4px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+
+.dash .gchat-mini-btn:hover {
+  color: var(--ink);
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.dash .gchat-mini-btn.danger:hover {
+  color: #dc2626;
+  border-color: #ef4444;
+}
+
+.gchat-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dash .gchat-input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  padding: 11px 14px;
+  border-radius: 26px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: 600 14px/1.3 DM, sans-serif;
+}
+
+.dash .gchat-input:focus {
+  border-color: var(--ink);
+}
+
 .dash .gai-btn-primary:disabled {
   opacity: 0.45;
   cursor: not-allowed;

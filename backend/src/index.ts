@@ -11,6 +11,7 @@ import aiRouter from "./routes/ai";
 import expensesRouter from "./routes/expenses";
 import paymentsRouter from "./routes/payments";
 import roomsRouter from "./routes/rooms";
+import { createMessagesRouter } from "./routes/messages";
 import { isSupabaseConfigured } from "./lib/supabase";
 import { isEmailProviderConfigured } from "./services/emailService";
 
@@ -37,6 +38,8 @@ const io = new Server(server, {
     methods: ["GET", "POST"],
   },
 });
+
+app.use("/api/messages", createMessagesRouter(io));
 
 // Sample Trip Biomes (in-memory starter data before DB integration)
 const sampleTrips = [

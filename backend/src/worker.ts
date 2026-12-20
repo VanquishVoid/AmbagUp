@@ -912,8 +912,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const user = await authenticate(request, env, cfg);
     if (!user) return json({ error: "Sign in to view your groups." }, 401);
     try {
-      const mem = await sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&user_id=eq.${encodeURIComponent(user.id)}`);
+      const mem = await sbRest<Array<{ room_id: string; role: string }>>(cfg, `room_members?select=room_id,role&user_id=eq.${encodeURIComponent(user.id)}`);
       if (!mem.ok || !mem.data) throw new Error();
+      const roleByRoom = new Map(mem.data.map((m) => [m.room_id, m.role]));
       const ids = mem.data.map((m) => m.room_id);
       if (!ids.length) return json({ name: user.name, groups: [] });
 
@@ -921,7 +922,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const [roomsRes, membersRes, expensesRes, paymentsRes] = await Promise.all([
         sbRest<Array<{ id: string; name: string; biome: string; invite_code: string | null; target_amount: number }>>(cfg, `rooms?select=id,name,biome,invite_code,target_amount&id=${encodeURIComponent(inFilter)}&order=updated_at.desc`),
         sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&room_id=${encodeURIComponent(inFilter)}`),
-        sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; splits: unknown; paid_by: string | null; created_at: string }>>(cfg, `expenses?select=id,room_id,title,total_amount,splits,paid_by,created_at&room_id=${encodeURIComponent(inFilter)}&order=created_at.desc`),
+        sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; splits: unknown; paid_by: string | null; created_by: string | null; expense_date: string | null; created_at: string }>>(cfg, `expenses?select=id,room_id,title,total_amount,splits,paid_by,created_by,expense_date,created_at&room_id=${encodeURIComponent(inFilter)}&order=created_at.desc`),
         sbRest<Array<{ room_id: string; expense_id: string | null; user_id: string; amount: number; status: string }>>(cfg, `payments?select=room_id,expense_id,user_id,amount,status&room_id=${encodeURIComponent(inFilter)}`),
       ]);
       if (!roomsRes.ok || !membersRes.ok || !expensesRes.ok || !paymentsRes.ok) throw new Error();
@@ -939,6 +940,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         name: user.name,
         groups: (roomsRes.data ?? []).map((room) => {
           const entries = roomExp.get(room.id) ?? [];
+          const role = roleByRoom.get(room.id) ?? "member";
+          const isManager = role === "owner" || role === "treasurer";
           return {
             id: room.id,
             name: room.name,
@@ -947,7 +950,14 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
             targetAmount: Number(room.target_amount ?? 0),
             members: roomMem.get(room.id)?.length ?? 0,
             balance: computeBalance(user.id, entries, roomPay.get(room.id) ?? []),
-            expenses: entries.map((item) => ({ title: item.title, amount: Number(item.total_amount), date: item.created_at, mine: item.paid_by === user.id })),
+            expenses: entries.map((item) => ({
+              id: item.id,
+              title: item.title,
+              amount: Number(item.total_amount),
+              date: item.expense_date || item.created_at,
+              mine: item.paid_by === user.id,
+              canEdit: isManager || item.paid_by === user.id || item.created_by === user.id,
+            })),
           };
         }),
       });
@@ -1108,6 +1118,157 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!created) return apiError(500, "EXPENSE_CREATE_FAILED", "Could not save the expense.");
     await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(roomId)}`, { method: "PATCH", body: { updated_at: confirmedAt } });
     return json({ success: true, expense: { id: created.id, roomId: created.room_id, title: created.title, amount: Number(created.total_amount), date: created.created_at, mine: true } }, 201);
+  }
+
+  // PATCH /api/expenses/:id & DELETE /api/expenses/:id
+  const expenseItemMatch = path.match(/^\/api\/expenses\/([^/]+)$/);
+  if (expenseItemMatch && (method === "PATCH" || method === "DELETE")) {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database is not configured.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required. Please sign in.");
+
+    const expenseId = decodeURIComponent(expenseItemMatch[1]);
+    const expRes = await sbRest<Array<{ id: string; room_id: string; created_by: string | null; paid_by: string | null; title: string; total_amount: number; splits: unknown; expense_date: string | null }>>(
+      cfg,
+      `expenses?select=id,room_id,created_by,paid_by,title,total_amount,splits,expense_date&id=eq.${encodeURIComponent(expenseId)}&limit=1`
+    );
+    const existing = expRes.ok ? expRes.data?.[0] : null;
+    if (!existing) return apiError(404, "EXPENSE_NOT_FOUND", "Expense not found.");
+
+    const access = await getRoomAccess(cfg, user.id, existing.room_id);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    const canManage = existing.paid_by === user.id || existing.created_by === user.id || access.role === "owner" || access.role === "treasurer";
+    if (!canManage) return apiError(403, "FORBIDDEN_EXPENSE_ACTION", "Only the payer, creator, or group treasurer/owner can modify this expense.");
+
+    if (method === "DELETE") {
+      const verRes = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&expense_id=eq.${encodeURIComponent(expenseId)}&status=eq.verified&limit=1`);
+      if (verRes.ok && verRes.data?.length) {
+        return apiError(409, "EXPENSE_HAS_VERIFIED_PAYMENTS", "This expense already has approved repayments and cannot be deleted.");
+      }
+      const del = await sbRest(cfg, `expenses?id=eq.${encodeURIComponent(expenseId)}`, { method: "DELETE" });
+      if (!del.ok) return apiError(500, "EXPENSE_DELETE_FAILED", "Could not delete the expense.");
+      await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(existing.room_id)}`, { method: "PATCH", body: { updated_at: new Date().toISOString() } });
+      return json({ success: true, deletedId: expenseId, roomId: existing.room_id });
+    }
+
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nextTitle = typeof body.title === "string" ? body.title.trim().slice(0, 160) : existing.title;
+    const parsedTotal = body.totalAmount !== undefined ? Number(body.totalAmount) : Number(existing.total_amount);
+    if (!nextTitle) return apiError(400, "MISSING_TITLE", "Expense title cannot be empty.");
+    if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) return apiError(400, "INVALID_AMOUNT", "Expense amount must be greater than 0.");
+
+    const roundedTotal = Math.round((parsedTotal + Number.EPSILON) * 100) / 100;
+    const nextDate = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim()) ? body.date.trim() : existing.expense_date;
+    let memberIds = existing.splits && typeof existing.splits === "object" && !Array.isArray(existing.splits)
+      ? Object.keys(existing.splits as Record<string, unknown>)
+      : [];
+    if (!memberIds.length) {
+      const memRes = await sbRest<Array<{ user_id: string }>>(cfg, `room_members?select=user_id&room_id=eq.${encodeURIComponent(existing.room_id)}`);
+      memberIds = (memRes.data ?? []).map((r) => r.user_id);
+      if (!memberIds.includes(user.id)) memberIds.push(user.id);
+    }
+
+    const upd = await sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; paid_by: string | null; expense_date: string | null; created_at: string }>>(
+      cfg,
+      `expenses?id=eq.${encodeURIComponent(expenseId)}&select=id,room_id,title,total_amount,paid_by,expense_date,created_at`,
+      {
+        method: "PATCH",
+        prefer: "return=representation",
+        body: { title: nextTitle, total_amount: roundedTotal, expense_date: nextDate, splits: buildEqualSplits(memberIds, roundedTotal) },
+      }
+    );
+    const updated = upd.ok ? upd.data?.[0] : null;
+    if (!updated) return apiError(500, "EXPENSE_UPDATE_FAILED", "Could not update the expense.");
+    await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(existing.room_id)}`, { method: "PATCH", body: { updated_at: new Date().toISOString() } });
+    return json({ success: true, expense: { id: updated.id, roomId: updated.room_id, title: updated.title, amount: Number(updated.total_amount), date: updated.expense_date || updated.created_at, mine: updated.paid_by === user.id } });
+  }
+
+  // Group Chat Messages routes
+  if (method === "GET" && path === "/api/messages") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const roomId = (url.searchParams.get("roomId") || "").trim();
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const msgRes = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+      cfg,
+      `messages?select=id,room_id,sender_id,sender_name,text,type,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.asc&limit=100`
+    );
+    if (!msgRes.ok) return apiError(503, "DB_UNAVAILABLE", "Could not load group messages.");
+    return json({
+      success: true,
+      messages: (msgRes.data ?? []).map((m) => ({
+        id: m.id,
+        roomId: m.room_id,
+        senderId: m.sender_id,
+        senderName: m.sender_name || "Member",
+        text: m.text,
+        type: m.type || "chat",
+        createdAt: m.created_at,
+        mine: m.sender_id === user.id,
+      })),
+    });
+  }
+
+  if (method === "POST" && path === "/api/messages") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!text || text.length > 1000) return apiError(400, "INVALID_MESSAGE", "Enter a message between 1 and 1,000 characters.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const ins = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+      cfg,
+      "messages?select=id,room_id,sender_id,sender_name,text,type,created_at",
+      {
+        method: "POST",
+        prefer: "return=representation",
+        body: { room_id: roomId, sender_id: user.id, sender_name: user.name, text, type: "chat", metadata: {} },
+      }
+    );
+    const created = ins.ok ? ins.data?.[0] : null;
+    if (!created) return apiError(500, "MESSAGE_CREATE_FAILED", "Could not send message.");
+    return json({
+      success: true,
+      message: {
+        id: created.id,
+        roomId: created.room_id,
+        senderId: created.sender_id,
+        senderName: created.sender_name || user.name,
+        text: created.text,
+        type: created.type || "chat",
+        createdAt: created.created_at,
+        mine: true,
+      },
+    }, 201);
+  }
+
+  const msgDelMatch = method === "DELETE" ? path.match(/^\/api\/messages\/([^/]+)$/) : null;
+  if (msgDelMatch) {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const msgId = decodeURIComponent(msgDelMatch[1]);
+    const existingRes = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null }>>(
+      cfg,
+      `messages?select=id,room_id,sender_id&id=eq.${encodeURIComponent(msgId)}&limit=1`
+    );
+    const existing = existingRes.ok ? existingRes.data?.[0] : null;
+    if (!existing) return apiError(404, "MESSAGE_NOT_FOUND", "Message not found.");
+    const access = await getRoomAccess(cfg, user.id, existing.room_id);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    if (existing.sender_id !== user.id && access.role !== "owner" && access.role !== "treasurer") {
+      return apiError(403, "FORBIDDEN", "You can only delete your own messages.");
+    }
+    const del = await sbRest(cfg, `messages?id=eq.${encodeURIComponent(msgId)}`, { method: "DELETE" });
+    if (!del.ok) return apiError(500, "MESSAGE_DELETE_FAILED", "Could not delete message.");
+    return json({ success: true, deletedId: msgId });
   }
 
   // Payments & Treasurer Approval routes

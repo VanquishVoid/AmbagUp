@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3, Copy, Check } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3, Copy, Check, Pencil, Trash2 } from "lucide-react";
 import Wordmark from "@/components/Wordmark";
 import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
 import GroupAiChatPanel from "@/components/GroupAiChatPanel";
@@ -10,19 +10,19 @@ import GroupSummaryPanel from "@/components/GroupSummaryPanel";
 import "@/components/landing.css";
 import "./dashboard.css";
 
-type Expense = { title: string; amount: number; date: string; mine?: boolean };
+type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean; canEdit?: boolean };
 type Group = { id: string; name: string; biome: string; inviteCode?: string | null; targetAmount?: number; members: number; balance: number | null; expenses: Expense[] };
 type Account = { name: string; groups: Group[] };
 
 const sample: Account = { name: "Jules", groups: [
   { id: "cebu", name: "Cebu weekend", biome: "beach", members: 4, balance: -840, expenses: [
-    { title: "Island hopping", amount: 2400, date: "2026-12-17" },
-    { title: "Food & drinks", amount: 4560, date: "2026-12-16" },
-    { title: "Van rental", amount: 3200, date: "2026-12-15", mine: true },
-    { title: "Villa stay", amount: 6000, date: "2026-12-14" },
+    { id: "demo-1", title: "Island hopping", amount: 2400, date: "2026-12-17", canEdit: true },
+    { id: "demo-2", title: "Food & drinks", amount: 4560, date: "2026-12-16", canEdit: true },
+    { id: "demo-3", title: "Van rental", amount: 3200, date: "2026-12-15", mine: true, canEdit: true },
+    { id: "demo-4", title: "Villa stay", amount: 6000, date: "2026-12-14", canEdit: true },
   ] },
   { id: "dinner", name: "Friday dinner", biome: "foodtrip", members: 5, balance: 1200, expenses: [
-    { title: "Dinner at Manam", amount: 1500, date: "2026-12-11", mine: true },
+    { id: "demo-5", title: "Dinner at Manam", amount: 1500, date: "2026-12-11", mine: true, canEdit: true },
   ] },
   { id: "class", name: "Class fund", biome: "class", members: 28, balance: 0, expenses: [] },
 ] };
@@ -58,6 +58,10 @@ export default function Dashboard() {
   const [newGroupBusy, setNewGroupBusy] = useState(false);
   const [newGroupError, setNewGroupError] = useState("");
   const [copiedCode, setCopiedCode] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<{ id: string; title: string; amount: string; date: string } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [expenseBusy, setExpenseBusy] = useState(false);
+  const [expenseActionError, setExpenseActionError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
 
@@ -204,10 +208,12 @@ export default function Dashboard() {
   async function handleConfirmExpense(payload: ConfirmedExpensePayload) {
     if (demo) {
       const nextExpense: Expense = {
+        id: "demo-" + Date.now(),
         title: payload.title,
         amount: payload.totalAmount,
         date: payload.date,
         mine: true,
+        canEdit: true,
       };
       setAccount(prev => {
         if (!prev) return prev;
@@ -244,6 +250,126 @@ export default function Dashboard() {
     }
 
     await refreshDashboard(payload.roomId);
+  }
+
+  async function handleSaveExpenseEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingExpense || !group || expenseBusy) return;
+    const cleanTitle = editingExpense.title.trim();
+    const numericAmount = Number(editingExpense.amount);
+    if (!cleanTitle) {
+      setExpenseActionError("Expense title cannot be empty.");
+      return;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setExpenseActionError("Expense amount must be greater than 0.");
+      return;
+    }
+    const rounded = Math.round((numericAmount + Number.EPSILON) * 100) / 100;
+    setExpenseActionError("");
+
+    if (demo) {
+      setAccount(prev => {
+        if (!prev) return prev;
+        const groups = prev.groups.map(g =>
+          g.id === group.id
+            ? {
+                ...g,
+                expenses: g.expenses.map(ex =>
+                  ex.id === editingExpense.id
+                    ? { ...ex, title: cleanTitle, amount: rounded, date: editingExpense.date || ex.date }
+                    : ex
+                ),
+              }
+            : g
+        );
+        const updated = groups.find(g => g.id === group.id);
+        if (updated) setGroup(updated);
+        return { ...prev, groups };
+      });
+      setEditingExpense(null);
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) {
+      setExpenseActionError("Your session expired. Please sign in again.");
+      return;
+    }
+
+    setExpenseBusy(true);
+    try {
+      const res = await fetch(`/api/expenses/${encodeURIComponent(editingExpense.id)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({
+          title: cleanTitle,
+          totalAmount: rounded,
+          date: editingExpense.date || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setExpenseActionError(data?.error?.message || "Could not update expense.");
+        return;
+      }
+      setEditingExpense(null);
+      await refreshDashboard(group.id);
+    } catch {
+      setExpenseActionError("Network error while updating expense.");
+    } finally {
+      setExpenseBusy(false);
+    }
+  }
+
+  async function handleDeleteExpense(expenseId: string) {
+    if (!group || expenseBusy) return;
+    setExpenseActionError("");
+
+    if (demo) {
+      setAccount(prev => {
+        if (!prev) return prev;
+        const groups = prev.groups.map(g =>
+          g.id === group.id
+            ? { ...g, expenses: g.expenses.filter(ex => ex.id !== expenseId) }
+            : g
+        );
+        const updated = groups.find(g => g.id === group.id);
+        if (updated) setGroup(updated);
+        return { ...prev, groups };
+      });
+      setConfirmDeleteId(null);
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) {
+      setExpenseActionError("Your session expired. Please sign in again.");
+      return;
+    }
+
+    setExpenseBusy(true);
+    try {
+      const res = await fetch(`/api/expenses/${encodeURIComponent(expenseId)}`, {
+        method: "DELETE",
+        headers: { Authorization: "Bearer " + token },
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setExpenseActionError(data?.error?.message || "Could not delete expense.");
+        return;
+      }
+      setConfirmDeleteId(null);
+      if (editingExpense?.id === expenseId) setEditingExpense(null);
+      await refreshDashboard(group.id);
+    } catch {
+      setExpenseActionError("Network error while deleting expense.");
+    } finally {
+      setExpenseBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -303,19 +429,146 @@ export default function Dashboard() {
     localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
     setHidden(!hidden);
   }}>{hidden ? <EyeOff /> : <Eye />}</button>;
-  const open = (g: Group) => { setGroup(g); setRoomTab("expenses"); setCopiedCode(false); dialog.current?.showModal(); };
+  const open = (g: Group) => {
+    setGroup(g);
+    setRoomTab("expenses");
+    setCopiedCode(false);
+    setEditingExpense(null);
+    setConfirmDeleteId(null);
+    setExpenseActionError("");
+    dialog.current?.showModal();
+  };
   const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
     const Icon = icons[i];
     return <button key={label} aria-current={tab === i ? "page" : undefined} onClick={() => {
       navigate(i);
     }}><Icon />{label}</button>;
   })}</nav>;
-  const entries = (items: Expense[]) => items.map((item, i) => {
+  const entries = (items: Expense[], allowManage = false) => items.map((item, i) => {
     const owner = "group" in item ? item.group as Group : null;
+    const key = item.id || String(i);
+    const isEditing = allowManage && item.id && editingExpense?.id === item.id;
+    const isConfirmingDel = allowManage && item.id && confirmDeleteId === item.id;
+    const canManage = allowManage && Boolean(item.id) && (demo || item.canEdit !== false);
+
+    if (isEditing && editingExpense) {
+      return (
+        <form className="entry-edit-form" key={key} onSubmit={handleSaveExpenseEdit}>
+          <div className="entry-edit-grid">
+            <input
+              type="text"
+              required
+              maxLength={160}
+              aria-label="Expense title"
+              placeholder="Expense title"
+              value={editingExpense.title}
+              onChange={e => setEditingExpense({ ...editingExpense, title: e.target.value })}
+            />
+            <input
+              type="number"
+              required
+              min="0.01"
+              step="0.01"
+              aria-label="Expense amount"
+              placeholder="Amount (₱)"
+              value={editingExpense.amount}
+              onChange={e => setEditingExpense({ ...editingExpense, amount: e.target.value })}
+            />
+            <input
+              type="date"
+              aria-label="Expense date"
+              value={editingExpense.date}
+              onChange={e => setEditingExpense({ ...editingExpense, date: e.target.value })}
+            />
+          </div>
+          <div className="entry-edit-actions">
+            <button type="submit" className="entry-save-btn" disabled={expenseBusy}>
+              <Check size={14} /> {expenseBusy ? "Saving…" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="entry-cancel-btn"
+              disabled={expenseBusy}
+              onClick={() => { setEditingExpense(null); setExpenseActionError(""); }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      );
+    }
+
     const body = <><span className="dash-paper"><ReceiptText /></span>
       <span className="desc">{item.title}<small>{owner ? owner.name + " · " : ""}{new Date(item.date).toLocaleDateString("en-PH", { month: "short", day: "numeric" })}</small></span>
       <b>{display(item.amount)}{item.mine && <small>You paid</small>}</b></>;
-    return owner ? <button className="entry" key={i} onClick={() => open(owner)}>{body}</button> : <div className="entry" key={i}>{body}</div>;
+
+    if (owner) {
+      return <button className="entry" key={key} onClick={() => open(owner)}>{body}</button>;
+    }
+
+    return (
+      <div className="entry" key={key}>
+        {body}
+        {canManage && item.id && (
+          <div className="entry-actions">
+            {isConfirmingDel ? (
+              <>
+                <button
+                  type="button"
+                  className="entry-del-confirm"
+                  disabled={expenseBusy}
+                  onClick={() => handleDeleteExpense(item.id!)}
+                >
+                  {expenseBusy ? "…" : "Delete"}
+                </button>
+                <button
+                  type="button"
+                  className="entry-cancel-btn"
+                  disabled={expenseBusy}
+                  onClick={() => setConfirmDeleteId(null)}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="entry-icon-btn"
+                  aria-label={`Edit ${item.title}`}
+                  title="Edit expense"
+                  onClick={() => {
+                    setConfirmDeleteId(null);
+                    setExpenseActionError("");
+                    setEditingExpense({
+                      id: item.id!,
+                      title: item.title,
+                      amount: String(item.amount),
+                      date: item.date.slice(0, 10),
+                    });
+                  }}
+                >
+                  <Pencil size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="entry-icon-btn danger"
+                  aria-label={`Delete ${item.title}`}
+                  title="Delete expense"
+                  onClick={() => {
+                    setEditingExpense(null);
+                    setExpenseActionError("");
+                    setConfirmDeleteId(item.id!);
+                  }}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
   });
 
   return <main className={root}>
@@ -407,7 +660,7 @@ export default function Dashboard() {
               <ReceiptText size={15} />Expenses
             </button>
             <button type="button" role="tab" aria-selected={roomTab === "chat"} onClick={() => setRoomTab("chat")}>
-              <MessageSquareText size={15} />AI Chat
+              <MessageSquareText size={15} />Chat
             </button>
             <button type="button" role="tab" aria-selected={roomTab === "repayments"} onClick={() => setRoomTab("repayments")}>
               <ShieldCheck size={15} />Repayments
@@ -427,9 +680,10 @@ export default function Dashboard() {
                   <Plus />Add expense
                 </button>
               </div>
+              {expenseActionError && <p className="cg-error" role="alert" style={{ marginTop: 12 }}>{expenseActionError}</p>}
               {group.expenses.length ? <>
                 <div className="ledgerHeading">Expenses <span>{group.expenses.length}</span></div>
-                {entries(group.expenses)}
+                {entries(group.expenses, true)}
               </> : <p>No expenses yet.</p>}
             </>
           )}
@@ -437,6 +691,7 @@ export default function Dashboard() {
           {roomTab === "chat" && (
             <GroupAiChatPanel
               roomId={group.id}
+              roomName={group.name}
               demo={demo}
               onConfirmExpense={handleConfirmExpense}
               onSwitchToManualExpense={() => setScanModal({ open: true, mode: "manual" })}

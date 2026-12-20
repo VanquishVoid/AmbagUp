@@ -46,7 +46,7 @@ export interface PasswordRecoveryRepository {
 }
 
 const DEFAULT_SAFE_RECOVERY_MESSAGE =
-  "If an account with password sign-in exists for that email, we've sent a recovery code and link. Please check your inbox.";
+  "If an account exists for that email, we've sent a 6-digit recovery code and link. Please check your inbox.";
 
 export function validateEmailFormat(email: unknown): string | null {
   if (typeof email !== "string") return null;
@@ -325,8 +325,9 @@ export function createPasswordRecoveryService(deps: RecoveryServiceDeps = {}) {
       const origin = resolveAllowedRedirectOrigin(params.redirectOrigin);
       const user = await repo.findUserByEmail(normalized);
 
-      // Do not reveal whether the email exists or uses OAuth-only sign-in
-      if (!user || user.provider !== "local") {
+      // Do not reveal whether the email exists. Allow both local and OAuth-linked
+      // registered accounts to set/reset a password without breaking Google OAuth.
+      if (!user) {
         return {
           message: DEFAULT_SAFE_RECOVERY_MESSAGE,
           expiresInMinutes: ttlMinutes,

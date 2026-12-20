@@ -177,20 +177,25 @@ describe("Password Recovery, Email Reset Codes, One-Time Links & Auth Security",
     assert.equal(sentEmails.length, 0);
   });
 
-  it("3. Unknown email and Google-only email return safe generic 200 response without sending email", async () => {
+  it("3. Unknown email returns safe generic 200 without sending email; registered Google-linked email receives OTP and keeps Google provider", async () => {
     const r1 = await fetch(`${baseUrl}/api/auth/forgot-password`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "nobody@ambagup.dev" }),
     });
+    assert.equal(r1.status, 200);
+    assert.equal(sentEmails.length, 0);
+
     const r2 = await fetch(`${baseUrl}/api/auth/forgot-password`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "googleuser@ambagup.dev" }),
     });
-    assert.equal(r1.status, 200);
     assert.equal(r2.status, 200);
-    assert.equal(sentEmails.length, 0);
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].to, "googleuser@ambagup.dev");
+    const googleUser = await repo.findUserByEmail("googleuser@ambagup.dev");
+    assert.equal(googleUser?.provider, "google");
   });
 
   it("4. Unauthorized redirect origin is rejected with 400 INVALID_REDIRECT_ORIGIN", async () => {

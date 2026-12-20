@@ -30,6 +30,7 @@
     "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_fEieONsezoWlHygfMni2Kw_qEfK0CO9",
     "GEMINI_MODEL": "gemini-3-flash-preview",
     "GEMINI_FALLBACK_MODEL": "gemini-3.6-flash",
+    "EMAIL_FROM": "AmbagUp Security <onboarding@resend.dev>",
     "PASSWORD_RESET_TTL_MINUTES": "15"
   }
 }

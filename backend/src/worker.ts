@@ -434,12 +434,26 @@ async function googleEnabled(url: string, pubKey: string): Promise<boolean> {
   return res.ok && ((await res.json()) as { external?: { google?: boolean } }).external?.google === true;
 }
 
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 async function sendResendRecoveryEmail(env: WorkerEnv, to: string, name: string, code: string, url: string, mins: number) {
   const key = env.RESEND_API_KEY?.trim();
   if (!key || key === "re_your_api_key_here") {
     throw { status: 503, code: "EMAIL_NOT_CONFIGURED", message: "Password recovery email delivery is not configured on the server yet." };
   }
   const from = env.EMAIL_FROM?.trim() || "AmbagUp Security <onboarding@resend.dev>";
+  const safeName = escapeHtml(name || "there");
+  const safeCode = escapeHtml(code);
+  const safeUrl = escapeHtml(url);
+  const html = `<!doctype html><html lang="en"><body style="margin:0;padding:24px;background:#f8f8f2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#12130f;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #d7d8ce;border-radius:16px;overflow:hidden;"><tr><td style="background:#10110e;padding:20px 28px;color:#ffffff;"><span style="font-size:22px;font-weight:900;letter-spacing:-0.04em;">AMBAGUP</span><span style="display:inline-block;margin-left:8px;padding:3px 9px;background:#ceff00;color:#10110e;font-size:11px;font-weight:800;border-radius:12px;">SECURITY</span></td></tr><tr><td style="padding:28px;"><h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;">Reset your password</h1><p style="margin:0 0 18px;font-size:15px;line-height:1.55;color:#4a4c45;">Hi ${safeName}, we received a request to reset the password for your AmbagUp account. Enter the verification code below on the website:</p><div style="margin:0 0 22px;padding:18px;background:#f8f8f2;border:1px solid #d7d8ce;border-radius:12px;text-align:center;"><div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#62645c;margin-bottom:6px;">One-Time Verification Code</div><div style="font-size:34px;font-weight:900;letter-spacing:0.22em;font-family:monospace;color:#10110e;">${safeCode}</div></div><p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#4a4c45;">Or open this one-time recovery link directly:</p><p style="margin:0 0 24px;"><a href="${safeUrl}" style="display:inline-block;padding:13px 24px;background:#ceff00;color:#10110e;text-decoration:none;font-weight:800;font-size:14px;border-radius:30px;">Reset Password</a></p><p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#62645c;">This code and link expire in <strong>${mins} minutes</strong> and can only be used once.</p><p style="margin:0;font-size:13px;line-height:1.5;color:#62645c;">If you didn't request this reset, you can safely ignore this email.</p></td></tr></table></body></html>`;
+
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -447,11 +461,14 @@ async function sendResendRecoveryEmail(env: WorkerEnv, to: string, name: string,
       from,
       to: [to],
       subject: "AmbagUp — Your Password Recovery Code",
-      text: `Hi ${name},\n\nYour 6-digit recovery code: ${code}\nOr open this one-time link: ${url}\n\nExpires in ${mins} minutes.`,
-      html: `<p>Hi ${name},</p><p>Your one-time verification code is: <strong>${code}</strong></p><p><a href="${url}">Reset Password</a></p><p>Expires in ${mins} minutes.</p>`,
+      text: `Hi ${name || "there"},\n\nYour 6-digit recovery code: ${code}\nOr open this one-time link: ${url}\n\nThis code and link expire in ${mins} minutes and can only be used once.\n\n— AmbagUp Security`,
+      html,
     }),
   });
-  if (!res.ok) throw { status: 503, code: "EMAIL_DELIVERY_FAILED", message: "Email delivery failed. Please try again later." };
+  const payload = (await res.json().catch(() => null)) as { id?: string; message?: string } | null;
+  if (!res.ok || !payload?.id) {
+    throw { status: 503, code: "EMAIL_DELIVERY_FAILED", message: "Email delivery failed. Please try again later." };
+  }
 }
 
 async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
@@ -611,9 +628,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     }
 
     const ttlMins = Number(env.PASSWORD_RESET_TTL_MINUTES) || 15;
-    const safeMsg = "If an account with password sign-in exists for that email, we've sent a recovery code and link. Please check your inbox.";
+    const safeMsg = "If an account exists for that email, we've sent a 6-digit recovery code and link. Please check your inbox.";
     const user = await findUserByEmail(cfg, email);
-    if (!user || user.provider !== "local") return json({ success: true, message: safeMsg, expiresInMinutes: ttlMins, cooldownSeconds: 60 });
+    if (!user) return json({ success: true, message: safeMsg, expiresInMinutes: ttlMins, cooldownSeconds: 60 });
 
     const existing = await sbRest<Array<{ requested_at: string }>>(cfg, `password_resets?select=requested_at&email=eq.${encodeURIComponent(email)}&limit=1`);
     const prevAt = existing.ok && existing.data?.[0]?.requested_at ? Date.parse(existing.data[0].requested_at) : 0;

@@ -10,6 +10,7 @@ export interface AuthUser {
   email: string;
   name: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   provider: string;
 }
 
@@ -99,6 +100,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
+  const [activeProvider, setActiveProvider] = useState<(typeof providers)[number] | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const social = view === "login" || view === "register";
   const exchanged = useRef(false);
@@ -167,7 +169,11 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     }
 
     // 2. Social OAuth PKCE callback (Google, Discord, Facebook)
-    if (!oauthCode && !params.has("error")) return;
+    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+    const oauthError = params.get("error") || hashParams.get("error");
+    const oauthErrorDesc = params.get("error_description") || hashParams.get("error_description") || "";
+
+    if (!oauthCode && !oauthError) return;
     exchanged.current = true;
     const verifier = sessionStorage.getItem("ambagup_pkce");
     const oauthProvider = (sessionStorage.getItem("ambagup_pkce_provider") || "google").toLowerCase();
@@ -175,6 +181,17 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     sessionStorage.removeItem("ambagup_pkce_provider");
     history.replaceState(null, "", "/?login=1");
     const providerLabel = oauthProvider.charAt(0).toUpperCase() + oauthProvider.slice(1);
+
+    if (oauthError) {
+      const lowerErr = `${oauthError} ${oauthErrorDesc}`.toLowerCase();
+      if (oauthError === "access_denied" || lowerErr.includes("cancel") || lowerErr.includes("denied")) {
+        setError(`${providerLabel} sign-in was cancelled. You can try again or use another method.`);
+      } else {
+        setError(`${providerLabel} sign-in could not be completed. Please try again or use email.`);
+      }
+      return;
+    }
+
     if (!oauthCode || !verifier) {
       setError(`${providerLabel} sign-in was interrupted. Please try again.`);
       return;
@@ -270,7 +287,10 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
         );
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setActiveProvider(null);
+      }
     }
   }
 
@@ -294,6 +314,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     }
 
     setLoading(true);
+    setActiveProvider(provider ?? null);
     setError("");
     const controller = new AbortController();
     request.current = controller;
@@ -308,7 +329,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
             : view;
 
     const body = provider
-      ? {}
+      ? { redirectOrigin: location.origin }
       : view === "register"
         ? { name: name.trim(), email: email.trim(), password, avatarColor }
         : view === "login"
@@ -360,7 +381,10 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
         );
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setActiveProvider(null);
+      }
     }
   }
 
@@ -405,20 +429,17 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
                   {providers.map((provider) => {
                     const key = provider.toLowerCase() as "google" | "facebook" | "discord";
                     const isReady = oauthEnabled?.[key] === true;
+                    const isConnecting = loading && activeProvider === provider;
                     return (
                       <button
                         key={provider}
+                        type="button"
                         disabled={!isReady}
-                        title={
-                          oauthEnabled && !isReady
-                            ? `Enable ${provider} in Supabase Authentication → Providers to activate`
-                            : undefined
-                        }
                         onClick={() => submit(provider)}
                         aria-describedby="demo-note"
                       >
                         <ProviderLogo name={provider} />
-                        Continue with {provider}
+                        {isConnecting ? `Connecting to ${provider}…` : `Continue with ${provider}`}
                       </button>
                     );
                   })}
@@ -428,9 +449,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
                     ? "Checking sign-in providers…"
                     : !oauthEnabled.google && !oauthEnabled.facebook && !oauthEnabled.discord
                       ? "Social sign-in is unavailable. Use your email below."
-                      : !oauthEnabled.facebook || !oauthEnabled.discord
-                        ? `${[!oauthEnabled.facebook && "Facebook", !oauthEnabled.discord && "Discord"].filter(Boolean).join(" & ")} will activate once enabled in Supabase.`
-                        : ""}
+                      : ""}
                 </p>
                 <div className="auth-divider">or {view === "login" ? "sign in" : "register"} with email</div>
               </>

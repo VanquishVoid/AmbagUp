@@ -44,6 +44,7 @@ interface DbUserRow {
   email: string;
   name: string;
   avatar_color: string;
+  avatar_url?: string | null;
   provider: "local" | "google" | "discord" | "facebook";
   password_hash: string | null;
   created_at: string;
@@ -237,11 +238,16 @@ function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
 }
 
 function toSafeUser(row: DbUserRow) {
-  return { id: row.id, email: row.email, name: row.name, avatarColor: row.avatar_color, provider: row.provider, createdAt: row.created_at };
+  return { id: row.id, email: row.email, name: row.name, avatarColor: row.avatar_color, avatarUrl: row.avatar_url ?? null, provider: row.provider, createdAt: row.created_at };
+}
+
+async function findUserById(cfg: { url: string; secret: string }, id: string): Promise<DbUserRow | null> {
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
+  return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
 async function findUserByEmail(cfg: { url: string; secret: string }, email: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
@@ -250,7 +256,7 @@ async function authenticate(request: Request, env: WorkerEnv, cfg: { url: string
   if (!header?.startsWith("Bearer ")) return null;
   const session = verifyToken(env, header.slice(7));
   if (!session) return null;
-  const user = await findUserByEmail(cfg, session.email);
+  const user = (await findUserById(cfg, session.sub)) ?? (await findUserByEmail(cfg, session.email));
   return user && user.id === session.sub ? user : null;
 }
 
@@ -433,11 +439,30 @@ function parseJsonSafe(rawText: string): unknown {
 }
 
 type OAuthProvider = "google" | "discord" | "facebook";
-const OAUTH_META: Record<OAuthProvider, { label: string; color: string }> = {
+const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord", "facebook"];
+const OAUTH_META: Record<OAuthProvider, { label: string; color: string; scopes?: string }> = {
   google: { label: "Google", color: "#ceff00" },
-  discord: { label: "Discord", color: "#5865f2" },
-  facebook: { label: "Facebook", color: "#1877f2" },
+  discord: { label: "Discord", color: "#5865f2", scopes: "identify email" },
+  facebook: { label: "Facebook", color: "#1877f2", scopes: "email public_profile" },
 };
+const PROVIDER_LABELS: Record<string, string> = {
+  local: "Email & Password",
+  google: "Google",
+  discord: "Discord",
+  facebook: "Facebook",
+};
+
+function sanitizeHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  if (!t || t.length > 500) return null;
+  try {
+    const u = new URL(t);
+    return u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
 
 async function getEnabledOAuthProviders(url: string, pubKey: string): Promise<Record<OAuthProvider, boolean>> {
   const res = await fetch(`${url}/auth/v1/settings`, { headers: { apikey: pubKey }, signal: AbortSignal.timeout(6000) });
@@ -573,68 +598,123 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const provider = (oauthMatch[1] || oauthMatch[2]) as OAuthProvider;
     const meta = OAUTH_META[provider];
     const unavailable = `${meta.label} sign-in isn’t enabled yet. Please use email or another provider.`;
-    if (!cfg || !cfg.pub) return json({ error: unavailable }, 503);
+    if (!cfg || !cfg.pub) return json({ error: unavailable, code: "PROVIDER_UNAVAILABLE" }, 503);
     try {
-      const body = (await request.json().catch(() => ({}))) as { code?: unknown; verifier?: unknown };
+      const body = (await request.json().catch(() => ({}))) as { code?: unknown; verifier?: unknown; redirectOrigin?: unknown };
       if (body.code === undefined) {
         const enabledMap = await getEnabledOAuthProviders(cfg.url, cfg.pub);
-        if (!enabledMap[provider]) return json({ error: unavailable }, 503);
+        if (!enabledMap[provider]) return json({ error: unavailable, code: "PROVIDER_NOT_ENABLED" }, 503);
+        const allowedOrigins = [frontendOrigin, ...(env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean)];
+        let targetOrigin = frontendOrigin;
+        if (typeof body.redirectOrigin === "string" && body.redirectOrigin.trim()) {
+          try {
+            const parsedOrigin = new URL(body.redirectOrigin).origin;
+            if (!allowedOrigins.includes(parsedOrigin)) {
+              return json({ error: "Redirect destination is not allowed.", code: "INVALID_REDIRECT_ORIGIN" }, 400);
+            }
+            targetOrigin = parsedOrigin;
+          } catch {
+            return json({ error: "Redirect destination is not allowed.", code: "INVALID_REDIRECT_ORIGIN" }, 400);
+          }
+        }
         const verifier = crypto.randomBytes(48).toString("base64url");
         const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
         const authUrl = new URL(`${cfg.url}/auth/v1/authorize`);
         authUrl.searchParams.set("provider", provider);
-        authUrl.searchParams.set("redirect_to", new URL("/?login=1", frontendOrigin).href);
+        authUrl.searchParams.set("redirect_to", new URL("/?login=1", targetOrigin).href);
         authUrl.searchParams.set("code_challenge", challenge);
         authUrl.searchParams.set("code_challenge_method", "s256");
-        return json({ url: authUrl.href, verifier, origin: new URL(frontendOrigin).origin, provider });
+        if (meta.scopes) authUrl.searchParams.set("scopes", meta.scopes);
+        return json({ url: authUrl.href, verifier, origin: targetOrigin, provider });
       }
-      if (typeof body.code !== "string" || !body.code || typeof body.verifier !== "string" || !/^[a-zA-Z0-9._~-]{43,128}$/.test(body.verifier)) {
-        return json({ error: `Restart ${meta.label} sign-in in this tab.` }, 400);
+      if (typeof body.code !== "string" || !body.code.trim() || typeof body.verifier !== "string" || !/^[a-zA-Z0-9._~-]{43,128}$/.test(body.verifier)) {
+        return json({ error: `Restart ${meta.label} sign-in in this tab.`, code: "INVALID_OAUTH_STATE" }, 400);
       }
       const tokenRes = await fetch(`${cfg.url}/auth/v1/token?grant_type=pkce`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: cfg.pub },
-        body: JSON.stringify({ auth_code: body.code, code_verifier: body.verifier }),
+        body: JSON.stringify({ auth_code: body.code.trim(), code_verifier: body.verifier }),
       });
-      if (!tokenRes.ok) return json({ error: `${meta.label} sign-in expired or could not be verified.` }, 401);
+      if (!tokenRes.ok) return json({ error: `${meta.label} sign-in expired or could not be verified.`, code: "OAUTH_VERIFICATION_FAILED" }, 401);
       const identity = ((await tokenRes.json()) as {
         user?: {
           id: string;
-          email?: string;
-          email_confirmed_at?: string;
+          email?: string | null;
+          email_confirmed_at?: string | null;
           app_metadata?: { provider?: string; providers?: string[] };
-          user_metadata?: { full_name?: string; name?: string; custom_claims?: { global_name?: string } };
+          user_metadata?: { full_name?: string; name?: string; preferred_username?: string; user_name?: string; avatar_url?: string; picture?: string; custom_claims?: { global_name?: string } };
+          identities?: Array<{ provider?: string }>;
         };
       }).user;
       const providerMatches =
         identity?.app_metadata?.provider === provider ||
-        (Array.isArray(identity?.app_metadata?.providers) && identity.app_metadata.providers.includes(provider));
-      if (!identity?.email || !identity.email_confirmed_at || !providerMatches) {
-        return json({ error: `${meta.label} sign-in expired or could not be verified.` }, 401);
+        (Array.isArray(identity?.app_metadata?.providers) && identity.app_metadata.providers.includes(provider)) ||
+        (Array.isArray(identity?.identities) && identity.identities.some((i) => i.provider === provider));
+      if (!identity?.id || !providerMatches) {
+        return json({ error: `${meta.label} sign-in expired or could not be verified.`, code: "OAUTH_VERIFICATION_FAILED" }, 401);
       }
-      const email = identity.email.toLowerCase();
-      const id = `${provider}_${identity.id}`;
-      const existing = await findUserByEmail(cfg, email);
-      let account = existing;
+      const rawEmail = typeof identity.email === "string" && identity.email.trim() ? identity.email.trim().toLowerCase() : null;
+      if (provider === "google" && (!rawEmail || !identity.email_confirmed_at)) {
+        return json({ error: "Google sign-in expired or could not be verified.", code: "OAUTH_VERIFICATION_FAILED" }, 401);
+      }
+
+      const providerUserId = `${provider}_${identity.id}`;
+      const avatarUrl = sanitizeHttpsUrl(identity.user_metadata?.avatar_url || identity.user_metadata?.picture);
+
+      // 1) Returning user by exact provider identity ID
+      let account = await findUserById(cfg, providerUserId);
+
+      // 2) Supabase-verified linked identity on the same auth user UUID
       if (!account) {
+        const linkedSet = new Set<string>([
+          ...(Array.isArray(identity.app_metadata?.providers) ? identity.app_metadata.providers : []),
+          ...(Array.isArray(identity.identities) ? identity.identities.map((i) => i.provider || "") : []),
+        ]);
+        for (const other of SUPPORTED_OAUTH_PROVIDERS) {
+          if (other !== provider && linkedSet.has(other)) {
+            const linked = await findUserById(cfg, `${other}_${identity.id}`);
+            if (linked) { account = linked; break; }
+          }
+        }
+      }
+
+      // 3) Never silently link accounts solely by matching email
+      if (!account && rawEmail) {
+        const existingByEmail = await findUserByEmail(cfg, rawEmail);
+        if (existingByEmail) {
+          const orig = PROVIDER_LABELS[existingByEmail.provider] || existingByEmail.provider;
+          return json({ code: "ACCOUNT_EXISTS_DIFFERENT_PROVIDER", error: `An account with this email already exists using ${orig}. Please sign in with ${orig} instead.` }, 409);
+        }
+      }
+
+      // 4) First-time OAuth user creation (handles missing email safely)
+      if (!account) {
+        const resolvedEmail = rawEmail ?? `${provider}.${identity.id}@oauth.ambagup.invalid`;
         const displayName = String(
           identity.user_metadata?.full_name ||
           identity.user_metadata?.custom_claims?.global_name ||
           identity.user_metadata?.name ||
-          email.split("@")[0]
-        ).slice(0, 40);
-        const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,provider,password_hash,created_at", {
+          identity.user_metadata?.preferred_username ||
+          identity.user_metadata?.user_name ||
+          (rawEmail ? rawEmail.split("@")[0] : "") ||
+          `${meta.label} User`
+        ).trim().slice(0, 40);
+        const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at", {
           method: "POST",
           prefer: "return=representation",
-          body: { id, email, name: displayName, avatar_color: meta.color, provider, password_hash: null },
+          body: { id: providerUserId, email: resolvedEmail, name: displayName, avatar_color: meta.color, ...(avatarUrl ? { avatar_url: avatarUrl } : {}), provider, password_hash: null },
         });
         if (!ins.ok || !ins.data?.[0]) throw new Error("Insert failed");
         account = ins.data[0];
+      } else if (avatarUrl && !account.avatar_url) {
+        await sbRest(cfg, `users?id=eq.${encodeURIComponent(account.id)}&avatar_url=is.null`, { method: "PATCH", body: { avatar_url: avatarUrl } }).catch(() => {});
+        account = { ...account, avatar_url: avatarUrl };
       }
-      const user = { id: account.id, email: account.email, name: account.name, avatarColor: account.avatar_color, provider: account.provider };
+
+      const user = { id: account.id, email: account.email, name: account.name, avatarColor: account.avatar_color, avatarUrl: account.avatar_url ?? null, provider: account.provider };
       return json({ user, token: signToken(env, { ...user, sub: account.id }) });
     } catch {
-      return json({ error: `${meta.label} sign-in is unavailable. Please try email.` }, 503);
+      return json({ error: `${meta.label} sign-in is unavailable. Please try email.`, code: "OAUTH_UNAVAILABLE" }, 503);
     }
   }
 

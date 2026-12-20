@@ -15,6 +15,7 @@ export interface UserRecord {
   email: string;
   name: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   provider: AuthProvider;
   passwordHash: string | null; // null for OAuth-only users
   createdAt: string;
@@ -31,10 +32,13 @@ interface DbUserRow {
   email: string;
   name: string;
   avatar_color: string;
+  avatar_url?: string | null;
   provider: AuthProvider;
   password_hash: string | null;
   created_at: string;
 }
+
+const USER_SELECT = "id, email, name, avatar_color, avatar_url, provider, password_hash, created_at";
 
 function mapRowToUser(row: DbUserRow): UserRecord {
   return {
@@ -42,6 +46,7 @@ function mapRowToUser(row: DbUserRow): UserRecord {
     email: row.email,
     name: row.name,
     avatarColor: row.avatar_color,
+    avatarUrl: row.avatar_url ?? null,
     provider: row.provider,
     passwordHash: row.password_hash,
     createdAt: row.created_at,
@@ -50,16 +55,34 @@ function mapRowToUser(row: DbUserRow): UserRecord {
 
 // In-memory fallback stores when SUPABASE_SECRET_KEY is not configured yet
 const usersByEmail = new Map<string, UserRecord>();
+const usersById = new Map<string, UserRecord>();
 const resetCodesByEmail = new Map<string, PasswordResetRecord>();
 
 export const userRepository = {
+  async findById(id: string): Promise<UserRecord | null> {
+    if (supabaseAdmin) {
+      const { data, error } = await supabaseAdmin
+        .from("users")
+        .select(USER_SELECT)
+        .eq("id", id)
+        .maybeSingle<DbUserRow>();
+
+      if (error) {
+        throw new Error(`Supabase findById failed: ${error.message}`);
+      }
+      return data ? mapRowToUser(data) : null;
+    }
+
+    return usersById.get(id) ?? null;
+  },
+
   async findByEmail(email: string): Promise<UserRecord | null> {
     const normalizedEmail = email.toLowerCase();
 
     if (supabaseAdmin) {
       const { data, error } = await supabaseAdmin
         .from("users")
-        .select("id, email, name, avatar_color, provider, password_hash, created_at")
+        .select(USER_SELECT)
         .eq("email", normalizedEmail)
         .maybeSingle<DbUserRow>();
 
@@ -83,10 +106,11 @@ export const userRepository = {
           email: normalizedEmail,
           name: input.name,
           avatar_color: input.avatarColor,
+          ...(input.avatarUrl ? { avatar_url: input.avatarUrl } : {}),
           provider: input.provider,
           password_hash: input.passwordHash,
         })
-        .select("id, email, name, avatar_color, provider, password_hash, created_at")
+        .select(USER_SELECT)
         .single<DbUserRow>();
 
       if (error) {
@@ -97,12 +121,34 @@ export const userRepository = {
 
     const record: UserRecord = {
       ...input,
-      id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: id || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       email: normalizedEmail,
+      avatarUrl: input.avatarUrl ?? null,
       createdAt: new Date().toISOString(),
     };
     usersByEmail.set(normalizedEmail, record);
+    usersById.set(record.id, record);
     return record;
+  },
+
+  /**
+   * Synchronizes OAuth profile picture ONLY when the existing user does not already
+   * have one, avoiding unnecessary overwrites of user-customized profile data.
+   */
+  async syncAvatarUrlIfMissing(id: string, avatarUrl: string): Promise<void> {
+    if (!avatarUrl) return;
+    if (supabaseAdmin) {
+      await supabaseAdmin
+        .from("users")
+        .update({ avatar_url: avatarUrl })
+        .eq("id", id)
+        .is("avatar_url", null);
+      return;
+    }
+    const existing = usersById.get(id);
+    if (existing && !existing.avatarUrl) {
+      existing.avatarUrl = avatarUrl;
+    }
   },
 
   async updatePassword(email: string, newPasswordHash: string): Promise<boolean> {

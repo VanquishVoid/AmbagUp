@@ -22,7 +22,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 
 - [x] Replace the sample response at `POST /api/ai/scan-receipt` with server-side Gemini integration. Require authentication and room membership, restrict file types and sizes, rate-limit uploads and keep credentials and receipt contents out of client bundles and logs.
 - [x] Build the receipt capture, upload and review UI. Extract merchant, date, items, quantities, fees, discounts and PHP total. Flag mismatches and uncertain fields. Allow edits, cancellation, retry and manual entry when offline or over quota. Pass only a confirmed draft to Clark’s expense form.
-- [ ] Connect the chat parser, proof extraction and group summary in section 8. Require human confirmation for expenses and treasurer approval for repayments. Test blurred receipts, duplicate submissions, incorrect totals and unavailable AI.
+- [x] Connect the chat parser, proof extraction and group summary in section 8. Require human confirmation for expenses and treasurer approval for repayments. Test blurred receipts, duplicate submissions, incorrect totals and unavailable AI.
 - [ ] Complete section 7 with real provider callbacks and emailed reset codes. Enforce expiry, single use and attempt limits. Remove development shortcuts from the deployed flow. Test login, logout, recovery and expired links.
 - [x] Document server configuration and Supabase access policies. Verify browser keys cannot read password hashes, reset codes, private receipts or unrelated groups. Deploy the API with production origins and secrets and verify health checks.
 

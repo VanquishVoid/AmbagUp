@@ -7,7 +7,8 @@ import {
   validateAndNormalizeReceipt,
 } from "./receiptValidation";
 
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
+const DEFAULT_FALLBACK_MODEL = "gemini-3.6-flash";
 const GEMINI_TIMEOUT_MS = 25_000;
 
 export class GeminiServiceError extends Error {
@@ -95,95 +96,114 @@ async function defaultGeminiInvoker({
     );
   }
 
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
+  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
+  const modelsToTry = Array.from(new Set([model, fallbackModel].filter(Boolean)));
 
-  let timeoutId: NodeJS.Timeout | undefined;
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timeoutId = setTimeout(() => {
-      reject(
-        new GeminiServiceError(
-          504,
-          "AI_TIMEOUT",
-          "Receipt scanning timed out. Please try again or enter the expense manually."
-        )
-      );
-    }, GEMINI_TIMEOUT_MS);
-  });
+  let lastErr: unknown;
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const activeModel = modelsToTry[i];
+    let timeoutId: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(
+          new GeminiServiceError(
+            504,
+            "AI_TIMEOUT",
+            "Receipt scanning timed out. Please try again or enter the expense manually."
+          )
+        );
+      }, GEMINI_TIMEOUT_MS);
+    });
 
-  try {
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model,
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: RECEIPT_PROMPT },
-              {
-                inlineData: {
-                  mimeType,
-                  data: imageBuffer.toString("base64"),
+    try {
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: activeModel,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { text: RECEIPT_PROMPT },
+                {
+                  inlineData: {
+                    mimeType,
+                    data: imageBuffer.toString("base64"),
+                  },
                 },
-              },
-            ],
+              ],
+            },
+          ],
+          config: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+            responseSchema: RECEIPT_RESPONSE_SCHEMA,
           },
-        ],
-        config: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-          responseSchema: RECEIPT_RESPONSE_SCHEMA,
-        },
-      }),
-      timeoutPromise,
-    ]);
+        }),
+        timeoutPromise,
+      ]);
 
-    const text = response.text;
-    if (!text || typeof text !== "string") {
-      throw new InvalidGeminiResponseError("Gemini returned an empty response.");
+      const text = response.text;
+      if (!text || typeof text !== "string") {
+        throw new InvalidGeminiResponseError("Gemini returned an empty response.");
+      }
+      return text;
+    } catch (err: unknown) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : "";
+      const status =
+        typeof err === "object" && err !== null && "status" in err
+          ? Number((err as { status?: unknown }).status)
+          : 0;
+      const retryableWithFallback =
+        i < modelsToTry.length - 1 &&
+        (status === 404 || status === 429 || status === 503 || /high demand|quota|not found|unavailable/i.test(msg));
+      if (retryableWithFallback) continue;
+      break;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
-    return text;
-  } catch (err: unknown) {
-    if (
-      err instanceof GeminiServiceError ||
-      err instanceof InvalidGeminiResponseError ||
-      err instanceof UnreadableReceiptError
-    ) {
-      throw err;
-    }
-
-    const message = err instanceof Error ? err.message : "";
-    const status =
-      typeof err === "object" && err !== null && "status" in err
-        ? Number((err as { status?: unknown }).status)
-        : 0;
-
-    if (
-      status === 429 ||
-      /quota|resource_exhausted|rate.?limit|429/i.test(message)
-    ) {
-      throw new GeminiServiceError(
-        429,
-        "AI_QUOTA_EXCEEDED",
-        "AI receipt scanning quota has been reached. Please try again later or enter the expense manually."
-      );
-    }
-
-    if (status === 400 && /image|invalid|corrupt|decode/i.test(message)) {
-      throw new GeminiServiceError(
-        400,
-        "CORRUPTED_IMAGE",
-        "The uploaded receipt image could not be read by the AI service. Please upload a clearer image."
-      );
-    }
-
-    throw new GeminiServiceError(
-      503,
-      "AI_SERVICE_UNAVAILABLE",
-      "Receipt scanning AI is temporarily unavailable. Please try again or enter the expense manually."
-    );
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
   }
+
+  const err = lastErr;
+  if (
+    err instanceof GeminiServiceError ||
+    err instanceof InvalidGeminiResponseError ||
+    err instanceof UnreadableReceiptError
+  ) {
+    throw err;
+  }
+
+  const message = err instanceof Error ? err.message : "";
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : 0;
+
+  if (
+    status === 429 ||
+    /quota|resource_exhausted|rate.?limit|429/i.test(message)
+  ) {
+    throw new GeminiServiceError(
+      429,
+      "AI_QUOTA_EXCEEDED",
+      "AI receipt scanning quota has been reached. Please try again later or enter the expense manually."
+    );
+  }
+
+  if (status === 400 && /image|invalid|corrupt|decode/i.test(message)) {
+    throw new GeminiServiceError(
+      400,
+      "CORRUPTED_IMAGE",
+      "The uploaded receipt image could not be read by the AI service. Please upload a clearer image."
+    );
+  }
+
+  throw new GeminiServiceError(
+    503,
+    "AI_SERVICE_UNAVAILABLE",
+    "Receipt scanning AI is temporarily unavailable. Please try again or enter the expense manually."
+  );
 }
 
 export async function scanReceiptImageWithGemini(

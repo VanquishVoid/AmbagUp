@@ -9,7 +9,8 @@ import {
   UnreadableReceiptError,
 } from "./receiptValidation";
 
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
+const DEFAULT_FALLBACK_MODEL = "gemini-3.6-flash";
 const GEMINI_TIMEOUT_MS = 25_000;
 
 export type ChatIntent = "expense" | "payment" | "debt" | "unknown";
@@ -226,28 +227,47 @@ async function runWithTimeout<T>(promise: Promise<T>, label: string): Promise<T>
 
 const defaultTextInvoker: TextModelInvoker = async ({ prompt, model, schema, jsonMode }) => {
   const apiKey = getConfiguredApiKey();
-  const ai = new GoogleGenAI({ apiKey });
-  try {
-    const response = await runWithTimeout(
-      ai.models.generateContent({
-        model,
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        config: {
-          temperature: jsonMode ? 0.1 : 0.3,
-          ...(jsonMode ? { responseMimeType: "application/json" } : {}),
-          ...(schema ? { responseSchema: schema } : {}),
-        },
-      }),
-      "processing your request"
-    );
-    const text = response.text;
-    if (!text || typeof text !== "string") {
-      throw new InvalidGeminiResponseError("AI returned an empty response.");
+  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
+  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
+  const modelsToTry = Array.from(new Set([model, fallbackModel].filter(Boolean)));
+
+  let lastErr: unknown;
+  for (let i = 0; i < modelsToTry.length; i++) {
+    try {
+      const response = await runWithTimeout(
+        ai.models.generateContent({
+          model: modelsToTry[i],
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          config: {
+            temperature: jsonMode ? 0.1 : 0.3,
+            ...(jsonMode ? { responseMimeType: "application/json" } : {}),
+            ...(schema ? { responseSchema: schema } : {}),
+          },
+        }),
+        "processing your request"
+      );
+      const text = response.text;
+      if (!text || typeof text !== "string") {
+        throw new InvalidGeminiResponseError("AI returned an empty response.");
+      }
+      return text;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : "";
+      const status =
+        typeof err === "object" && err !== null && "status" in err
+          ? Number((err as { status?: unknown }).status)
+          : 0;
+      if (
+        i < modelsToTry.length - 1 &&
+        (status === 404 || status === 429 || status === 503 || /high demand|quota|not found|unavailable/i.test(msg))
+      ) {
+        continue;
+      }
+      break;
     }
-    return text;
-  } catch (err) {
-    classifyGeminiError(err, "analyzing content");
   }
+  classifyGeminiError(lastErr, "analyzing content");
 };
 
 // ---------------------------------------------------------------------------
@@ -479,41 +499,60 @@ const PAYMENT_PROOF_SCHEMA = {
 
 const defaultProofInvoker: ProofImageInvoker = async ({ imageBuffer, mimeType, model }) => {
   const apiKey = getConfiguredApiKey();
-  const ai = new GoogleGenAI({ apiKey });
-  try {
-    const response = await runWithTimeout(
-      ai.models.generateContent({
-        model,
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: PAYMENT_PROOF_PROMPT },
-              {
-                inlineData: {
-                  mimeType,
-                  data: imageBuffer.toString("base64"),
+  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
+  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
+  const modelsToTry = Array.from(new Set([model, fallbackModel].filter(Boolean)));
+
+  let lastErr: unknown;
+  for (let i = 0; i < modelsToTry.length; i++) {
+    try {
+      const response = await runWithTimeout(
+        ai.models.generateContent({
+          model: modelsToTry[i],
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { text: PAYMENT_PROOF_PROMPT },
+                {
+                  inlineData: {
+                    mimeType,
+                    data: imageBuffer.toString("base64"),
+                  },
                 },
-              },
-            ],
+              ],
+            },
+          ],
+          config: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+            responseSchema: PAYMENT_PROOF_SCHEMA,
           },
-        ],
-        config: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-          responseSchema: PAYMENT_PROOF_SCHEMA,
-        },
-      }),
-      "analyzing payment proof"
-    );
-    const text = response.text;
-    if (!text || typeof text !== "string") {
-      throw new InvalidGeminiResponseError("AI returned an empty payment proof response.");
+        }),
+        "analyzing payment proof"
+      );
+      const text = response.text;
+      if (!text || typeof text !== "string") {
+        throw new InvalidGeminiResponseError("AI returned an empty payment proof response.");
+      }
+      return text;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : "";
+      const status =
+        typeof err === "object" && err !== null && "status" in err
+          ? Number((err as { status?: unknown }).status)
+          : 0;
+      if (
+        i < modelsToTry.length - 1 &&
+        (status === 404 || status === 429 || status === 503 || /high demand|quota|not found|unavailable/i.test(msg))
+      ) {
+        continue;
+      }
+      break;
     }
-    return text;
-  } catch (err) {
-    classifyGeminiError(err, "analyzing the payment screenshot");
   }
+  classifyGeminiError(lastErr, "analyzing the payment screenshot");
 };
 
 const recentProofFingerprintsByRoom = new Map<

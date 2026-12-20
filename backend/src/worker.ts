@@ -38,7 +38,7 @@ interface DbUserRow {
 
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
 const MIN_RECEIPT_BYTES = 100;
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
 
 const RECEIPT_PROMPT = `You are a financial receipt data extraction engine for AmbagUp, a group expense tracker.
 Analyze the provided receipt image and extract ONLY what is visibly present on the receipt.

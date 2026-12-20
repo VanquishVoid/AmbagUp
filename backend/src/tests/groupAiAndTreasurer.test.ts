@@ -465,4 +465,149 @@ describe("AI Chat Parser, Payment Proof Extraction, Treasurer Approval & Group S
     assert.equal(fallbackBody.data.aiAvailable, false);
     assert.equal(fallbackBody.data.aiSummary, null);
   });
+
+  it("9. Treasurer rejection requires a reason, records Rejected status, and blocks re-review (409)", async () => {
+    currentUser = { id: "usr_member", name: "Alex", role: "member" };
+    const createRes = await fetch(`${baseUrl}/api/payments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        roomId: "room_1",
+        amount: 150,
+        paymentMethod: "Maya",
+        referenceNumber: "MY-REJ-01",
+      }),
+    });
+    const created = (await createRes.json()) as any;
+    const pid = created.payment.id;
+
+    // Missing rejection reason -> 400
+    currentUser = { id: "usr_owner", name: "Jules", role: "treasurer" };
+    const noReasonRes = await fetch(`${baseUrl}/api/payments/${pid}/review`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "reject" }),
+    });
+    const noReasonBody = (await noReasonRes.json()) as any;
+    assert.equal(noReasonRes.status, 400);
+    assert.equal(noReasonBody.error.code, "REJECTION_REASON_REQUIRED");
+
+    // Valid rejection with reason -> 200 Rejected
+    const rejectRes = await fetch(`${baseUrl}/api/payments/${pid}/review`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        decision: "reject",
+        rejectionReason: "Reference number not found in GCash/Maya statement.",
+      }),
+    });
+    const rejectBody = (await rejectRes.json()) as any;
+    assert.equal(rejectRes.status, 200);
+    assert.equal(rejectBody.payment.status, "rejected");
+    assert.equal(rejectBody.payment.statusLabel, "Rejected");
+    assert.equal(
+      rejectBody.payment.rejectionReason,
+      "Reference number not found in GCash/Maya statement."
+    );
+
+    // Attempting to approve an already rejected payment -> 409 ALREADY_REVIEWED
+    const reReviewRes = await fetch(`${baseUrl}/api/payments/${pid}/review`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    const reReviewBody = (await reReviewRes.json()) as any;
+    assert.equal(reReviewRes.status, 409);
+    assert.equal(reReviewBody.error.code, "ALREADY_REVIEWED");
+  });
+
+  it("10. Unreadable/non-proof image returns 422 UNREADABLE_PROOF with manual fallback", async () => {
+    proofReply = async () =>
+      JSON.stringify({
+        isPaymentProof: false,
+        confidence: "low",
+        uncertainFields: [],
+        warnings: ["Image is not a payment screenshot."],
+      });
+
+    const form = new FormData();
+    form.append("roomId", "room_1");
+    form.append("proof", new Blob([new Uint8Array(createValidPngBuffer(0x71))], { type: "image/png" }), "cat.png");
+
+    const res = await fetch(`${baseUrl}/api/ai/scan-payment-proof`, { method: "POST", body: form });
+    const body = (await res.json()) as any;
+
+    assert.equal(res.status, 422);
+    assert.equal(body.error.code, "UNREADABLE_PROOF");
+    assert.equal(body.error.canUseManualEntry, true);
+  });
+
+  it("11. Unsupported file type on payment proof upload is rejected with 415", async () => {
+    const form = new FormData();
+    form.append("roomId", "room_1");
+    form.append(
+      "proof",
+      new Blob([Buffer.from("plain text file not an image".repeat(10))], { type: "text/plain" }),
+      "notes.txt"
+    );
+
+    const res = await fetch(`${baseUrl}/api/ai/scan-payment-proof`, { method: "POST", body: form });
+    const body = (await res.json()) as any;
+
+    assert.equal(res.status, 415);
+    assert.equal(body.error.code, "UNSUPPORTED_FILE_TYPE");
+  });
+
+  it("12. Failed/Pending transaction status on screenshot triggers Treasurer verification warning", async () => {
+    proofReply = async () =>
+      JSON.stringify({
+        isPaymentProof: true,
+        payerName: "Alex Cruz",
+        recipientName: "Jules Reyes",
+        amount: 300,
+        currency: "PHP",
+        date: "2026-12-20",
+        time: "16:05",
+        referenceNumber: "GC-FAIL-99",
+        paymentMethod: "GCash",
+        transactionStatus: "Failed",
+        confidence: "high",
+        uncertainFields: [],
+        warnings: [],
+      });
+
+    const form = new FormData();
+    form.append("roomId", "room_1");
+    form.append("proof", new Blob([new Uint8Array(createValidPngBuffer(0x81))], { type: "image/png" }), "failed.png");
+
+    const res = await fetch(`${baseUrl}/api/ai/scan-payment-proof`, { method: "POST", body: form });
+    const body = (await res.json()) as any;
+
+    assert.equal(res.status, 200);
+    assert.equal(body.data.confidence, "low");
+    assert.ok(body.data.uncertainFields.includes("transactionStatus"));
+    assert.ok(body.data.warnings.some((w: string) => /Failed/i.test(w)));
+  });
+
+  it("13. Unauthorized non-member is denied (403) on chat parser, proof scan, summary, and payments", async () => {
+    const chatRes = await fetch(`${baseUrl}/api/ai/parse-chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: "room_secret", message: "I paid 500 for lunch" }),
+    });
+    assert.equal(chatRes.status, 403);
+
+    const summaryRes = await fetch(`${baseUrl}/api/ai/group-summary?roomId=room_secret`);
+    assert.equal(summaryRes.status, 403);
+
+    const payListRes = await fetch(`${baseUrl}/api/payments?roomId=room_secret`);
+    assert.equal(payListRes.status, 403);
+
+    const payCreateRes = await fetch(`${baseUrl}/api/payments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: "room_secret", amount: 100 }),
+    });
+    assert.equal(payCreateRes.status, 403);
+  });
 });

@@ -432,9 +432,22 @@ function parseJsonSafe(rawText: string): unknown {
   }
 }
 
-async function googleEnabled(url: string, pubKey: string): Promise<boolean> {
+type OAuthProvider = "google" | "discord" | "facebook";
+const OAUTH_META: Record<OAuthProvider, { label: string; color: string }> = {
+  google: { label: "Google", color: "#ceff00" },
+  discord: { label: "Discord", color: "#5865f2" },
+  facebook: { label: "Facebook", color: "#1877f2" },
+};
+
+async function getEnabledOAuthProviders(url: string, pubKey: string): Promise<Record<OAuthProvider, boolean>> {
   const res = await fetch(`${url}/auth/v1/settings`, { headers: { apikey: pubKey }, signal: AbortSignal.timeout(6000) });
-  return res.ok && ((await res.json()) as { external?: { google?: boolean } }).external?.google === true;
+  if (!res.ok) return { google: false, discord: false, facebook: false };
+  const ext = ((await res.json()) as { external?: Record<string, boolean> }).external ?? {};
+  return {
+    google: ext.google === true,
+    discord: ext.discord === true,
+    facebook: ext.facebook === true,
+  };
 }
 
 function escapeHtml(input: string): string {
@@ -544,52 +557,76 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
   // Auth routes
   if (method === "GET" && path === "/api/auth/providers") {
-    const isGoogle = Boolean(cfg && cfg.pub && (await googleEnabled(cfg.url, cfg.pub).catch(() => false)));
-    return json({ google: isGoogle }, 200, { "Cache-Control": "private, max-age=60" });
+    const providers =
+      cfg && cfg.pub
+        ? await getEnabledOAuthProviders(cfg.url, cfg.pub).catch(() => ({ google: false, discord: false, facebook: false }))
+        : { google: false, discord: false, facebook: false };
+    return json(providers, 200, { "Cache-Control": "private, max-age=60" });
   }
 
   if (method === "POST" && path === "/api/auth/logout") {
     return json({ success: true, message: "Signed out." });
   }
 
-  if (method === "POST" && path === "/api/auth/google") {
-    const unavailable = "Google sign-in isn’t enabled yet. Please use email.";
+  const oauthMatch = method === "POST" ? path.match(/^\/api\/auth\/(?:(google)|oauth\/(google|discord|facebook))$/) : null;
+  if (oauthMatch) {
+    const provider = (oauthMatch[1] || oauthMatch[2]) as OAuthProvider;
+    const meta = OAUTH_META[provider];
+    const unavailable = `${meta.label} sign-in isn’t enabled yet. Please use email or another provider.`;
     if (!cfg || !cfg.pub) return json({ error: unavailable }, 503);
     try {
       const body = (await request.json().catch(() => ({}))) as { code?: unknown; verifier?: unknown };
       if (body.code === undefined) {
-        if (!(await googleEnabled(cfg.url, cfg.pub))) return json({ error: unavailable }, 503);
+        const enabledMap = await getEnabledOAuthProviders(cfg.url, cfg.pub);
+        if (!enabledMap[provider]) return json({ error: unavailable }, 503);
         const verifier = crypto.randomBytes(48).toString("base64url");
         const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
         const authUrl = new URL(`${cfg.url}/auth/v1/authorize`);
-        authUrl.searchParams.set("provider", "google");
+        authUrl.searchParams.set("provider", provider);
         authUrl.searchParams.set("redirect_to", new URL("/?login=1", frontendOrigin).href);
         authUrl.searchParams.set("code_challenge", challenge);
         authUrl.searchParams.set("code_challenge_method", "s256");
-        return json({ url: authUrl.href, verifier, origin: new URL(frontendOrigin).origin });
+        return json({ url: authUrl.href, verifier, origin: new URL(frontendOrigin).origin, provider });
       }
       if (typeof body.code !== "string" || !body.code || typeof body.verifier !== "string" || !/^[a-zA-Z0-9._~-]{43,128}$/.test(body.verifier)) {
-        return json({ error: "Restart Google sign-in in this tab." }, 400);
+        return json({ error: `Restart ${meta.label} sign-in in this tab.` }, 400);
       }
       const tokenRes = await fetch(`${cfg.url}/auth/v1/token?grant_type=pkce`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: cfg.pub },
         body: JSON.stringify({ auth_code: body.code, code_verifier: body.verifier }),
       });
-      if (!tokenRes.ok) return json({ error: "Google sign-in expired or could not be verified." }, 401);
-      const identity = ((await tokenRes.json()) as { user?: { id: string; email?: string; email_confirmed_at?: string; app_metadata?: { provider?: string }; user_metadata?: { full_name?: string } } }).user;
-      if (!identity?.email || !identity.email_confirmed_at || identity.app_metadata?.provider !== "google") {
-        return json({ error: "Google sign-in expired or could not be verified." }, 401);
+      if (!tokenRes.ok) return json({ error: `${meta.label} sign-in expired or could not be verified.` }, 401);
+      const identity = ((await tokenRes.json()) as {
+        user?: {
+          id: string;
+          email?: string;
+          email_confirmed_at?: string;
+          app_metadata?: { provider?: string; providers?: string[] };
+          user_metadata?: { full_name?: string; name?: string; custom_claims?: { global_name?: string } };
+        };
+      }).user;
+      const providerMatches =
+        identity?.app_metadata?.provider === provider ||
+        (Array.isArray(identity?.app_metadata?.providers) && identity.app_metadata.providers.includes(provider));
+      if (!identity?.email || !identity.email_confirmed_at || !providerMatches) {
+        return json({ error: `${meta.label} sign-in expired or could not be verified.` }, 401);
       }
       const email = identity.email.toLowerCase();
-      const id = "google_" + identity.id;
+      const id = `${provider}_${identity.id}`;
       const existing = await findUserByEmail(cfg, email);
       let account = existing;
       if (!account) {
+        const displayName = String(
+          identity.user_metadata?.full_name ||
+          identity.user_metadata?.custom_claims?.global_name ||
+          identity.user_metadata?.name ||
+          email.split("@")[0]
+        ).slice(0, 40);
         const ins = await sbRest<DbUserRow[]>(cfg, "users?select=id,email,name,avatar_color,provider,password_hash,created_at", {
           method: "POST",
           prefer: "return=representation",
-          body: { id, email, name: String(identity.user_metadata?.full_name || email.split("@")[0]).slice(0, 40), avatar_color: "#ceff00", provider: "google", password_hash: null },
+          body: { id, email, name: displayName, avatar_color: meta.color, provider, password_hash: null },
         });
         if (!ins.ok || !ins.data?.[0]) throw new Error("Insert failed");
         account = ins.data[0];
@@ -597,7 +634,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const user = { id: account.id, email: account.email, name: account.name, avatarColor: account.avatar_color, provider: account.provider };
       return json({ user, token: signToken(env, { ...user, sub: account.id }) });
     } catch {
-      return json({ error: "Google sign-in is unavailable. Please try email." }, 503);
+      return json({ error: `${meta.label} sign-in is unavailable. Please try email.` }, 503);
     }
   }
 

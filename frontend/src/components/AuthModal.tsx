@@ -102,13 +102,19 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
   const [session, setSession] = useState<Session | null>(null);
   const social = view === "login" || view === "register";
   const exchanged = useRef(false);
-  const [google, setGoogle] = useState<boolean>();
+  const [oauthEnabled, setOauthEnabled] = useState<Record<"google" | "facebook" | "discord", boolean> | null>(null);
 
   useEffect(() => {
     fetch("/api/auth/providers")
       .then((response) => response.json())
-      .then((data) => setGoogle(data.google === true))
-      .catch(() => setGoogle(false));
+      .then((data) =>
+        setOauthEnabled({
+          google: data.google === true,
+          facebook: data.facebook === true,
+          discord: data.discord === true,
+        })
+      )
+      .catch(() => setOauthEnabled({ google: false, facebook: false, discord: false }));
   }, []);
 
   // Cooldown timer for password recovery resend
@@ -160,18 +166,21 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
       return;
     }
 
-    // 2. Google OAuth PKCE callback
+    // 2. Social OAuth PKCE callback (Google, Discord, Facebook)
     if (!oauthCode && !params.has("error")) return;
     exchanged.current = true;
     const verifier = sessionStorage.getItem("ambagup_pkce");
+    const oauthProvider = (sessionStorage.getItem("ambagup_pkce_provider") || "google").toLowerCase();
     sessionStorage.removeItem("ambagup_pkce");
+    sessionStorage.removeItem("ambagup_pkce_provider");
     history.replaceState(null, "", "/?login=1");
+    const providerLabel = oauthProvider.charAt(0).toUpperCase() + oauthProvider.slice(1);
     if (!oauthCode || !verifier) {
-      setError("Google sign-in was interrupted. Please try again.");
+      setError(`${providerLabel} sign-in was interrupted. Please try again.`);
       return;
     }
     setLoading(true);
-    fetch("/api/auth/google", {
+    fetch(`/api/auth/oauth/${encodeURIComponent(oauthProvider)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: oauthCode, verifier }),
@@ -290,18 +299,16 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     request.current = controller;
 
     const endpoint =
-      provider === "Google"
-        ? "google"
-        : provider
-          ? "oauth"
-          : view === "verify"
-            ? "verify-reset-code"
-            : view === "reset"
-              ? "reset-password"
-              : view;
+      provider
+        ? `oauth/${provider.toLowerCase()}`
+        : view === "verify"
+          ? "verify-reset-code"
+          : view === "reset"
+            ? "reset-password"
+            : view;
 
     const body = provider
-      ? { provider: provider.toLowerCase() }
+      ? {}
       : view === "register"
         ? { name: name.trim(), email: email.trim(), password, avatarColor }
         : view === "login"
@@ -325,12 +332,13 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Please try again.");
 
-      if (provider === "Google") {
+      if (provider) {
         if (location.origin !== data.origin) {
           location.assign(data.origin + "/?login=1");
           return;
         }
         sessionStorage.setItem("ambagup_pkce", data.verifier);
+        sessionStorage.setItem("ambagup_pkce_provider", provider.toLowerCase());
         location.assign(data.url);
       } else if (view === "verify") {
         setRecoverySessionToken(data.recoverySessionToken || "");
@@ -394,26 +402,35 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
             {social && (
               <>
                 <div className="auth-social">
-                  {providers
-                    .filter((provider) => provider === "Google")
-                    .map((provider) => (
+                  {providers.map((provider) => {
+                    const key = provider.toLowerCase() as "google" | "facebook" | "discord";
+                    const isReady = oauthEnabled?.[key] === true;
+                    return (
                       <button
                         key={provider}
-                        disabled={!google}
+                        disabled={!isReady}
+                        title={
+                          oauthEnabled && !isReady
+                            ? `Enable ${provider} in Supabase Authentication → Providers to activate`
+                            : undefined
+                        }
                         onClick={() => submit(provider)}
                         aria-describedby="demo-note"
                       >
                         <ProviderLogo name={provider} />
                         Continue with {provider}
                       </button>
-                    ))}
+                    );
+                  })}
                 </div>
                 <p id="demo-note">
-                  {google === false
-                    ? "Google is unavailable. Use your email below."
-                    : google
-                      ? ""
-                      : "Checking Google availability…"}
+                  {!oauthEnabled
+                    ? "Checking sign-in providers…"
+                    : !oauthEnabled.google && !oauthEnabled.facebook && !oauthEnabled.discord
+                      ? "Social sign-in is unavailable. Use your email below."
+                      : !oauthEnabled.facebook || !oauthEnabled.discord
+                        ? `${[!oauthEnabled.facebook && "Facebook", !oauthEnabled.discord && "Discord"].filter(Boolean).join(" & ")} will activate once enabled in Supabase.`
+                        : ""}
                 </p>
                 <div className="auth-divider">or {view === "login" ? "sign in" : "register"} with email</div>
               </>

@@ -13,7 +13,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 
 - [ ] **Project lead** — Own the responsive room layout, motion and shared visual components. Proposed direction is concept 03, the receipt ledger with an always-visible balance and mobile actions. Use a fixture until Clark connects the data. Keep chat and settlement accessible as separate views.
 - [ ] **Clark** — Own room data, permissions, sockets and action handlers. Expose membership, expenses, balances and chat to the room UI. Test joining from another device and reconnecting without duplicate events.
-- [ ] **Marnol** — Own receipt scanning and identity services. Supply the editable scan result to Clark’s form. A failed scan must leave manual entry usable.
+- [x] **Marnol** — Own receipt scanning and identity services. Supply the editable scan result to Clark’s form. A failed scan must leave manual entry usable.
 
 ### Marnol · AI integration and account services
 
@@ -92,7 +92,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [ ] Real-time group chat wired to `backend` Socket.io (`join_room`, `send_message`, typing indicators, emoji reactions)
 - [ ] Create Room & Join via Invite Code / QR Link wired to backend
 - [ ] Interactive **Expense Cards** posted directly inside the chat stream
-- [ ] **Resibo (Payment Proof)** image upload & treasurer **Verify** button
+- [x] **Resibo (Payment Proof)** image upload & treasurer **Verify** button
 - [ ] Built-in **Quick Group Polls** inside chat
 - [ ] Automated / one-tap **Singil Bot** friendly reminders
 
@@ -108,9 +108,9 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [ ] Connect real Google, Discord, and Facebook OAuth Client IDs
 - [ ] Wire SMTP / Resend email delivery for Forgot Password 6-digit codes (and disable `devResetCode`)
 
-### 8. Gemini (`gemini-2.5-flash`) AI Features
+### 8. Gemini (`gemini-3-flash-preview`) AI Features
 - [x] Plug `@google/genai` into `backend/src/index.ts` (`/api/ai/scan-receipt`) using `GEMINI_API_KEY`
 - [x] **Receipt Photo Scanner (Vision)**: Extract store, line items, service charge, and suggest splits
-- [ ] **`@AmbagAI` Taglish Chat Parser**: Create expense cards from natural chat messages
-- [ ] **GCash / Maya Proof Auto-Check**: Read amount & reference number from uploaded screenshots
-- [ ] **AI Trip / Class Liquidation Summary**: One-click clean financial recap
+- [x] **`@AmbagAI` Taglish Chat Parser**: Create expense cards from natural chat messages
+- [x] **GCash / Maya Proof Auto-Check**: Read amount & reference number from uploaded screenshots
+- [x] **AI Trip / Class Liquidation Summary**: One-click clean financial recap

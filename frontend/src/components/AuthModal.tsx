@@ -22,15 +22,23 @@ interface AuthModalProps {
 const screens = {
   login: ["Admit", "One", "Welcome back", "Sign in"],
   register: ["New", "Member", "Create account", "Create account"],
-  forgot: ["Recovery", "Pass", "Forgot password?", "Request reset code"],
-  reset: ["Recovery", "Pass", "Reset password", "Update password"],
+  forgot: ["Recovery", "Pass", "Forgot password?", "Send recovery code"],
+  verify: ["Verify", "Code", "Enter recovery code", "Verify code"],
+  reset: ["Reset", "Pass", "Set new password", "Update password"],
 };
 type View = keyof typeof screens;
 type Session = { user: AuthUser; token: string };
 const providers = ["Google", "Facebook", "Discord"] as const;
-const colors = { Sky: "#38bdf8", Gold: "#fbbf24", Mint: "#4ade80", Pink: "#f472b6", Violet: "#a78bfa", Orange: "#fb923c" };
+const colors = {
+  Sky: "#38bdf8",
+  Gold: "#fbbf24",
+  Mint: "#4ade80",
+  Pink: "#f472b6",
+  Violet: "#a78bfa",
+  Orange: "#fb923c",
+};
 
-function ProviderLogo({ name }: { name: typeof providers[number] }) {
+function ProviderLogo({ name }: { name: (typeof providers)[number] }) {
   return (
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
       {name === "Google" ? (
@@ -56,7 +64,7 @@ function Foil({ view }: { view: View }) {
   return (
     <div className="auth-foil" aria-hidden="true">
       <svg className="foil-lines" viewBox="0 0 340 520" preserveAspectRatio="xMidYMid slice">
-        {[[320, 350], [45, 10], [0, 510]].map(([x,y]) => (
+        {[[320, 350], [45, 10], [0, 510]].map(([x, y]) => (
           <g key={x} transform={`translate(${x} ${y})`}>
             {Array.from({ length: 64 }, (_, i) => (
               <ellipse key={i} rx="218" ry="73" transform={`rotate(${i * 5.625}) translate(64 0)`} />
@@ -82,8 +90,12 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [code, setCode] = useState("");
+  const [recoverySessionToken, setRecoverySessionToken] = useState("");
+  const [cooldown, setCooldown] = useState(0);
   const [show, setShow] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
@@ -93,31 +105,84 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
   const [google, setGoogle] = useState<boolean>();
 
   useEffect(() => {
-    fetch("/api/auth/providers").then(response => response.json())
-      .then(data => setGoogle(data.google === true)).catch(() => setGoogle(false));
+    fetch("/api/auth/providers")
+      .then((response) => response.json())
+      .then((data) => setGoogle(data.google === true))
+      .catch(() => setGoogle(false));
   }, []);
 
+  // Cooldown timer for password recovery resend
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = window.setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [cooldown]);
+
+  // Handle Google PKCE callback AND one-time email recovery link callback
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const code = params.get("code");
-    if (exchanged.current || (!code && !params.has("error"))) return;
+    const recoveryToken = params.get("recovery_token");
+    const recoveryEmail = params.get("email") || "";
+    const oauthCode = params.get("code");
+
+    if (exchanged.current) return;
+
+    // 1. One-time email recovery link callback
+    if (recoveryToken) {
+      exchanged.current = true;
+      history.replaceState(null, "", "/?login=1");
+      if (recoveryEmail) setEmail(recoveryEmail);
+      setView("forgot");
+      setLoading(true);
+      setError("");
+      fetch("/api/auth/verify-recovery-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: recoveryToken, email: recoveryEmail || undefined }),
+      })
+        .then(async (response) => {
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || !data.recoverySessionToken) {
+            setError(data.error || "This recovery link is invalid or expired. Please request a new one.");
+            setView("forgot");
+          } else {
+            setEmail(data.email || recoveryEmail);
+            setRecoverySessionToken(data.recoverySessionToken);
+            setInfo("Recovery link verified. Choose a new password below.");
+            setView("reset");
+          }
+        })
+        .catch(() => {
+          setError("Could not verify your recovery link. Please try requesting a new one.");
+          setView("forgot");
+        })
+        .finally(() => setLoading(false));
+      return;
+    }
+
+    // 2. Google OAuth PKCE callback
+    if (!oauthCode && !params.has("error")) return;
     exchanged.current = true;
     const verifier = sessionStorage.getItem("ambagup_pkce");
     sessionStorage.removeItem("ambagup_pkce");
     history.replaceState(null, "", "/?login=1");
-    if (!code || !verifier) {
+    if (!oauthCode || !verifier) {
       setError("Google sign-in was interrupted. Please try again.");
       return;
     }
     setLoading(true);
     fetch("/api/auth/google", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, verifier }),
-    }).then(async response => {
-      const data = await response.json();
-      if (!response.ok || !data.token) setError(data.error || "Please try again.");
-      else setSession(data);
-    }).catch(() => setError("Couldn’t reach the sign-in service.")).finally(() => setLoading(false));
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: oauthCode, verifier }),
+    })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data.token) setError(data.error || "Please try again.");
+        else setSession(data);
+      })
+      .catch(() => setError("Couldn’t reach the sign-in service."))
+      .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
@@ -140,25 +205,116 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
     setError("");
     setInfo(notice);
     setPassword("");
+    setConfirmPassword("");
     setCode("");
+    if (next === "login" || next === "forgot") {
+      setRecoverySessionToken("");
+    }
     setShow(false);
+    setShowConfirm(false);
     setView(next);
     dialog.current?.scrollTo(0, 0);
     dialog.current?.querySelector<HTMLElement>("h2")?.focus();
   }
 
-  async function submit(provider?: typeof providers[number]) {
-    if (loading || session) return;
+  const pwRules = {
+    len: password.length >= 8,
+    upper: /[A-Z]/.test(password),
+    lower: /[a-z]/.test(password),
+    digit: /[0-9]/.test(password),
+    match: password.length > 0 && password === confirmPassword,
+  };
+
+  async function requestRecoveryCode() {
+    if (loading || cooldown > 0) return;
+    const trimmed = email.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+
     setLoading(true);
     setError("");
     const controller = new AbortController();
     request.current = controller;
-    const endpoint = provider === "Google" ? "google" : provider ? "oauth" : view === "forgot" ? "forgot-password"
-      : view === "reset" ? "reset-password" : view;
-    const body = provider ? { provider: provider.toLowerCase() }
-      : view === "register" ? { name: name.trim(), email, password, avatarColor }
-      : view === "login" ? { email, password }
-      : view === "forgot" ? { email } : { email, code, newPassword: password };
+    try {
+      const response = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: trimmed, redirectOrigin: location.origin }),
+        signal: controller.signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const retry = Number(response.headers.get("Retry-After"));
+        if (retry > 0) setCooldown(retry);
+        throw new Error(data.error || "Could not send recovery email. Please try again.");
+      }
+      setCooldown(Number(data.cooldownSeconds) || 60);
+      change("verify", data.message);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(
+          err instanceof Error && !(err instanceof TypeError) && !(err instanceof SyntaxError)
+            ? err.message
+            : "Couldn’t reach AmbagUp. Check your connection and try again."
+        );
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  async function submit(provider?: (typeof providers)[number]) {
+    if (loading || session) return;
+
+    if (!provider && view === "forgot") {
+      await requestRecoveryCode();
+      return;
+    }
+
+    if (!provider && view === "reset") {
+      if (!pwRules.len || !pwRules.upper || !pwRules.lower || !pwRules.digit) {
+        setError("Password must be 8+ characters with an uppercase letter, lowercase letter, and number.");
+        return;
+      }
+      if (!pwRules.match) {
+        setError("Passwords do not match.");
+        return;
+      }
+    }
+
+    setLoading(true);
+    setError("");
+    const controller = new AbortController();
+    request.current = controller;
+
+    const endpoint =
+      provider === "Google"
+        ? "google"
+        : provider
+          ? "oauth"
+          : view === "verify"
+            ? "verify-reset-code"
+            : view === "reset"
+              ? "reset-password"
+              : view;
+
+    const body = provider
+      ? { provider: provider.toLowerCase() }
+      : view === "register"
+        ? { name: name.trim(), email: email.trim(), password, avatarColor }
+        : view === "login"
+          ? { email: email.trim(), password }
+          : view === "verify"
+            ? { email: email.trim(), code: code.trim() }
+            : {
+                email: email.trim(),
+                recoverySessionToken,
+                newPassword: password,
+                confirmPassword,
+              };
+
     try {
       const response = await fetch(`/api/auth/${endpoint}`, {
         method: "POST",
@@ -166,8 +322,9 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Please try again.");
+
       if (provider === "Google") {
         if (location.origin !== data.origin) {
           location.assign(data.origin + "/?login=1");
@@ -175,10 +332,11 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
         }
         sessionStorage.setItem("ambagup_pkce", data.verifier);
         location.assign(data.url);
-      } else if (view === "forgot") {
-        change("reset", data.devResetCode ? "Development code: " + data.devResetCode : data.message);
+      } else if (view === "verify") {
+        setRecoverySessionToken(data.recoverySessionToken || "");
+        change("reset", "Code verified! Create your new password below.");
       } else if (view === "reset") {
-        change("login", "Password updated. Sign in with your new password.");
+        change("login", data.message || "Password updated! Sign in with your new password.");
       } else if (data.user?.id && data.token) {
         dialog.current?.scrollTo(0, 0);
         setSession({ user: data.user, token: data.token });
@@ -187,8 +345,11 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(err instanceof Error && !(err instanceof TypeError) && !(err instanceof SyntaxError)
-          ? err.message : "Couldn’t reach AmbagUp. Check your connection and try again.");
+        setError(
+          err instanceof Error && !(err instanceof TypeError) && !(err instanceof SyntaxError)
+            ? err.message
+            : "Couldn’t reach AmbagUp. Check your connection and try again."
+        );
       }
     } finally {
       if (!controller.signal.aborted) setLoading(false);
@@ -198,89 +359,245 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
   if (!isOpen) return null;
 
   return (
-    <dialog ref={dialog} className="auth-dialog" data-dark={dark} aria-labelledby="auth-title"
-      onCancel={e => session ? e.preventDefault() : onClose()}>
-      <div className="auth-pass" data-success={!!session} onPointerMove={e => {
-        if (e.pointerType !== "mouse") return;
-        const rect = e.currentTarget.getBoundingClientRect();
-        e.currentTarget.style.setProperty("--shine", ((e.clientX - rect.left) / rect.width * 100) + "%");
-      }}>
+    <dialog
+      ref={dialog}
+      className="auth-dialog"
+      data-dark={dark}
+      aria-labelledby="auth-title"
+      onCancel={(e) => (session ? e.preventDefault() : onClose())}
+    >
+      <div
+        className="auth-pass"
+        data-success={!!session}
+        onPointerMove={(e) => {
+          if (e.pointerType !== "mouse") return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          e.currentTarget.style.setProperty("--shine", ((e.clientX - rect.left) / rect.width) * 100 + "%");
+        }}
+      >
         <Foil view={view} />
         <div className="auth-panel">
           <div className="auth-tools">
             <button aria-label={dark ? "Use light theme" : "Use dark theme"} onClick={() => setDark(!dark)}>
               {dark ? <Sun /> : <Moon />}
             </button>
-            <button aria-label="Close" onClick={onClose}><X /></button>
+            <button aria-label="Close" onClick={onClose}>
+              <X />
+            </button>
           </div>
-          <h2 tabIndex={-1} id="auth-title">{screens[view][2]}</h2>
+          <h2 tabIndex={-1} id="auth-title">
+            {screens[view][2]}
+          </h2>
           {info && <p role="status">{info}</p>}
           {error && <p role="alert">{error}</p>}
           <fieldset disabled={loading || !!session} key={view}>
             {social && (
               <>
                 <div className="auth-social">
-                  {providers.filter(provider => provider === "Google").map(provider => (
-                    <button key={provider} disabled={!google} onClick={() => submit(provider)} aria-describedby="demo-note">
-                      <ProviderLogo name={provider} />Continue with {provider}
-                    </button>
-                  ))}
+                  {providers
+                    .filter((provider) => provider === "Google")
+                    .map((provider) => (
+                      <button
+                        key={provider}
+                        disabled={!google}
+                        onClick={() => submit(provider)}
+                        aria-describedby="demo-note"
+                      >
+                        <ProviderLogo name={provider} />
+                        Continue with {provider}
+                      </button>
+                    ))}
                 </div>
-                <p id="demo-note">{google === false ? "Google is unavailable. Use your email below." : google ? "" : "Checking Google availability…"}</p>
+                <p id="demo-note">
+                  {google === false
+                    ? "Google is unavailable. Use your email below."
+                    : google
+                      ? ""
+                      : "Checking Google availability…"}
+                </p>
                 <div className="auth-divider">or {view === "login" ? "sign in" : "register"} with email</div>
               </>
             )}
-            {view === "forgot" && <p>Enter your account email to request a six-digit code.</p>}
-            {view === "reset" && <p>Enter the code for {email} and choose a new password.</p>}
-            <form onSubmit={e => { e.preventDefault(); submit(); }}>
+
+            {view === "forgot" && (
+              <p>Enter your registered email address and we’ll send a 6-digit recovery code and one-time link.</p>
+            )}
+            {view === "verify" && (
+              <p>Enter the 6-digit code sent to <strong>{email}</strong> (or click the link in your email).</p>
+            )}
+            {view === "reset" && (
+              <p>Choose a strong new password for <strong>{email}</strong>.</p>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                submit();
+              }}
+            >
               {view === "register" && (
                 <>
-                  <input aria-label="Nickname" placeholder="Nickname" autoComplete="nickname" required
-                    pattern=".*\S.*" maxLength={40} value={name} onChange={e => setName(e.target.value)} />
-                  <div className="auth-colors">Avatar
-                    {Object.entries(colors).map(([label, color]) =>
-                      <button type="button" key={color} aria-label={label + " avatar"} aria-pressed={color === avatarColor}
-                        style={{ background: color }} onClick={() => setColor(color)}>
+                  <input
+                    aria-label="Nickname"
+                    placeholder="Nickname"
+                    autoComplete="nickname"
+                    required
+                    pattern=".*\S.*"
+                    maxLength={40}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                  <div className="auth-colors">
+                    Avatar
+                    {Object.entries(colors).map(([label, color]) => (
+                      <button
+                        type="button"
+                        key={color}
+                        aria-label={label + " avatar"}
+                        aria-pressed={color === avatarColor}
+                        style={{ background: color }}
+                        onClick={() => setColor(color)}
+                      >
                         {color === avatarColor && <Check size={15} />}
-                      </button>)}
+                      </button>
+                    ))}
                   </div>
                 </>
               )}
-              {view === "reset" ? (
-                <input aria-label="Reset code" placeholder="Six-digit code" autoComplete="one-time-code"
-                  inputMode="numeric" required maxLength={6} pattern="[0-9]{6}"
-                  value={code} onChange={e => setCode(e.target.value)} />
-              ) : (
-                <input type="email" aria-label="Email address" placeholder="Email address" autoComplete="email"
-                  required value={email} onChange={e => setEmail(e.target.value)} />
+
+              {(view === "login" || view === "register" || view === "forgot") && (
+                <input
+                  type="email"
+                  aria-label="Email address"
+                  placeholder="Email address"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
               )}
-              {view !== "forgot" && (
+
+              {view === "verify" && (
+                <input
+                  aria-label="6-digit recovery code"
+                  placeholder="6-digit verification code"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  required
+                  maxLength={6}
+                  pattern="[0-9]{6}"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                />
+              )}
+
+              {(view === "login" || view === "register" || view === "reset") && (
                 <div className="auth-password">
-                  <input type={show ? "text" : "password"} required minLength={6}
+                  <input
+                    type={show ? "text" : "password"}
+                    required
+                    minLength={view === "reset" ? 8 : 6}
                     aria-label={view === "reset" ? "New password" : "Password"}
-                    placeholder={view === "login" ? "Password" : "Password (6+ characters)"}
+                    placeholder={
+                      view === "login"
+                        ? "Password"
+                        : view === "reset"
+                          ? "New password (8+ characters)"
+                          : "Password (6+ characters)"
+                    }
                     autoComplete={view === "login" ? "current-password" : "new-password"}
-                    value={password} onChange={e => setPassword(e.target.value)} />
-                  <button type="button" onClick={() => setShow(!show)} aria-label={show ? "Hide password" : "Show password"}>
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShow(!show)}
+                    aria-label={show ? "Hide password" : "Show password"}
+                  >
                     {show ? <EyeOff /> : <Eye />}
                   </button>
                 </div>
               )}
-              {view === "login" && <button className="auth-link" type="button" onClick={() => change("forgot")}>Forgot password?</button>}
-              <button type="submit">{loading ? "Please wait…" : screens[view][3]}</button>
+
+              {view === "reset" && (
+                <>
+                  <div className="auth-password">
+                    <input
+                      type={showConfirm ? "text" : "password"}
+                      required
+                      minLength={8}
+                      aria-label="Confirm new password"
+                      placeholder="Confirm new password"
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirm(!showConfirm)}
+                      aria-label={showConfirm ? "Hide confirm password" : "Show confirm password"}
+                    >
+                      {showConfirm ? <EyeOff /> : <Eye />}
+                    </button>
+                  </div>
+                  <ul className="auth-pw-rules" aria-label="Password requirements">
+                    <li data-ok={pwRules.len}>{pwRules.len ? "✓" : "○"} At least 8 characters</li>
+                    <li data-ok={pwRules.upper}>{pwRules.upper ? "✓" : "○"} One uppercase letter (A–Z)</li>
+                    <li data-ok={pwRules.lower}>{pwRules.lower ? "✓" : "○"} One lowercase letter (a–z)</li>
+                    <li data-ok={pwRules.digit}>{pwRules.digit ? "✓" : "○"} One number (0–9)</li>
+                    <li data-ok={pwRules.match}>{pwRules.match ? "✓" : "○"} Passwords match</li>
+                  </ul>
+                </>
+              )}
+
+              {view === "login" && (
+                <button className="auth-link" type="button" onClick={() => change("forgot")}>
+                  Forgot password?
+                </button>
+              )}
+
+              {view === "verify" && (
+                <div className="auth-recovery-actions">
+                  <button
+                    type="button"
+                    className="auth-link"
+                    disabled={cooldown > 0}
+                    onClick={requestRecoveryCode}
+                  >
+                    {cooldown > 0 ? `Resend code in ${cooldown}s` : "Resend recovery code"}
+                  </button>
+                  <button type="button" className="auth-link" onClick={() => change("forgot")}>
+                    Change email
+                  </button>
+                </div>
+              )}
+
+              <button type="submit" disabled={view === "forgot" && cooldown > 0}>
+                {loading
+                  ? "Please wait…"
+                  : view === "forgot" && cooldown > 0
+                    ? `Wait ${cooldown}s`
+                    : screens[view][3]}
+              </button>
             </form>
+
             <div className="auth-switch">
               {view === "login" ? "New to AmbagUp? " : view === "register" ? "Already a member? " : ""}
-              <button className="auth-link" onClick={() => change(view === "login" ? "register" : "login")}>
+              <button
+                className="auth-link"
+                onClick={() => change(view === "login" ? "register" : "login")}
+              >
                 {view === "login" ? "Create account" : social ? "Sign in" : "Back to sign in"}
               </button>
             </div>
           </fieldset>
         </div>
-        {session && <div className="auth-success" role="status">
-          <strong>Access granted</strong>
-          Welcome, {session.user.name}!
-        </div>}
+        {session && (
+          <div className="auth-success" role="status">
+            <strong>Access granted</strong>
+            Welcome, {session.user.name}!
+          </div>
+        )}
       </div>
     </dialog>
   );

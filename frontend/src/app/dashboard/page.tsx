@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3, Copy, Check } from "lucide-react";
 import Wordmark from "@/components/Wordmark";
 import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
 import GroupAiChatPanel from "@/components/GroupAiChatPanel";
@@ -11,7 +11,7 @@ import "@/components/landing.css";
 import "./dashboard.css";
 
 type Expense = { title: string; amount: number; date: string; mine?: boolean };
-type Group = { id: string; name: string; biome: string; members: number; balance: number | null; expenses: Expense[] };
+type Group = { id: string; name: string; biome: string; inviteCode?: string | null; targetAmount?: number; members: number; balance: number | null; expenses: Expense[] };
 type Account = { name: string; groups: Group[] };
 
 const sample: Account = { name: "Jules", groups: [
@@ -50,11 +50,20 @@ export default function Dashboard() {
   const [group, setGroup] = useState<Group>();
   const [roomTab, setRoomTab] = useState<"expenses" | "chat" | "repayments" | "summary">("expenses");
   const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual" }>({ open: false, mode: "scan" });
+  const [newGroupMode, setNewGroupMode] = useState<"create" | "join">("create");
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupGoal, setNewGroupGoal] = useState("");
+  const [newGroupBiome, setNewGroupBiome] = useState<"beach" | "camp" | "foodtrip" | "class">("beach");
+  const [joinCode, setJoinCode] = useState("");
+  const [newGroupBusy, setNewGroupBusy] = useState(false);
+  const [newGroupError, setNewGroupError] = useState("");
+  const [copiedCode, setCopiedCode] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const createDialog = useRef<HTMLDialogElement>(null);
 
   async function refreshDashboard(selectedGroupId?: string) {
     const token = localStorage.getItem("ambagup_token");
-    if (!token) return;
+    if (!token) return null;
     const response = await fetch("/api/dashboard", {
       headers: { Authorization: "Bearer " + token },
     });
@@ -64,7 +73,131 @@ export default function Dashboard() {
       if (selectedGroupId) {
         const updated = next.groups.find(g => g.id === selectedGroupId);
         if (updated) setGroup(updated);
+        return updated ?? null;
       }
+    }
+    return null;
+  }
+
+  function openNewGroupDialog(mode: "create" | "join" = "create") {
+    setNewGroupMode(mode);
+    setNewGroupError("");
+    createDialog.current?.showModal();
+  }
+
+  async function handleCreateGroup(e: React.FormEvent) {
+    e.preventDefault();
+    if (newGroupBusy) return;
+    const trimmed = newGroupName.trim();
+    const parsedGoal = newGroupGoal.trim() ? Number(newGroupGoal) : 0;
+    if (!trimmed) {
+      setNewGroupError("Please enter a group name.");
+      return;
+    }
+    if (!Number.isFinite(parsedGoal) || parsedGoal < 0) {
+      setNewGroupError("Goal amount must be 0 or higher.");
+      return;
+    }
+
+    if (demo) {
+      const localGroup: Group = {
+        id: "demo-" + Date.now(),
+        name: trimmed,
+        biome: newGroupBiome,
+        inviteCode: "DEMO99",
+        targetAmount: parsedGoal,
+        members: 1,
+        balance: 0,
+        expenses: [],
+      };
+      setAccount(prev => prev ? { ...prev, groups: [localGroup, ...prev.groups] } : prev);
+      setNewGroupName("");
+      setNewGroupGoal("");
+      createDialog.current?.close();
+      open(localGroup);
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) {
+      setNewGroupError("Your session expired. Please sign in again.");
+      return;
+    }
+
+    setNewGroupBusy(true);
+    setNewGroupError("");
+    try {
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({
+          name: trimmed,
+          targetAmount: parsedGoal,
+          biome: newGroupBiome,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !data.room) {
+        setNewGroupError(data?.error?.message || "Could not create the group. Please try again.");
+        return;
+      }
+      setNewGroupName("");
+      setNewGroupGoal("");
+      createDialog.current?.close();
+      const created = await refreshDashboard(data.room.id);
+      open(created ?? data.room);
+    } catch {
+      setNewGroupError("Network error while creating group. Please try again.");
+    } finally {
+      setNewGroupBusy(false);
+    }
+  }
+
+  async function handleJoinGroup(e: React.FormEvent) {
+    e.preventDefault();
+    if (newGroupBusy) return;
+    const code = joinCode.trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,12}$/.test(code)) {
+      setNewGroupError("Enter a valid invite code (letters & numbers).");
+      return;
+    }
+    if (demo) {
+      setNewGroupError("Sign in to join real groups with an invite code.");
+      return;
+    }
+    const token = localStorage.getItem("ambagup_token");
+    if (!token) {
+      setNewGroupError("Your session expired. Please sign in again.");
+      return;
+    }
+
+    setNewGroupBusy(true);
+    setNewGroupError("");
+    try {
+      const res = await fetch("/api/rooms/join", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({ inviteCode: code }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !data.room) {
+        setNewGroupError(data?.error?.message || "Could not join group with that code.");
+        return;
+      }
+      setJoinCode("");
+      createDialog.current?.close();
+      const joined = await refreshDashboard(data.room.id);
+      if (joined) open(joined);
+    } catch {
+      setNewGroupError("Network error while joining group. Please try again.");
+    } finally {
+      setNewGroupBusy(false);
     }
   }
 
@@ -170,7 +303,7 @@ export default function Dashboard() {
     localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
     setHidden(!hidden);
   }}>{hidden ? <EyeOff /> : <Eye />}</button>;
-  const open = (g: Group) => { setGroup(g); setRoomTab("expenses"); dialog.current?.showModal(); };
+  const open = (g: Group) => { setGroup(g); setRoomTab("expenses"); setCopiedCode(false); dialog.current?.showModal(); };
   const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
     const Icon = icons[i];
     return <button key={label} aria-current={tab === i ? "page" : undefined} onClick={() => {
@@ -198,7 +331,7 @@ export default function Dashboard() {
       <div className="hello"><div>
         <small>{demo ? "Sample dashboard" : "My dashboard"} &nbsp; / &nbsp; PHP</small>
         <h1>{tab === 0 ? "Hi, " + name.split(" ")[0] + "." : tabs[tab]}</h1>
-      </div>{tab !== 0 && privacy}<a href="/#create" className="action"><Plus />New group</a></div>
+      </div>{tab !== 0 && privacy}<button type="button" onClick={() => openNewGroupDialog("create")} className="action"><Plus />New group</button></div>
       {tab === 0 && <>
         <section className="foil" aria-label="Group balances">
           <svg className="engrave" viewBox="0 0 1100 240" preserveAspectRatio="none" aria-hidden="true">
@@ -234,7 +367,7 @@ export default function Dashboard() {
             <b><small className={g.balance === 0 ? "settled" : ""}>{status(g.balance)}</small>{!!g.balance && <mark className={g.balance > 0 ? "gain" : ""}>{display(g.balance)}</mark>}</b>
             <ArrowUpRight />
           </button>)}
-          {!filtered.length && <p>{groups.length ? "No matching groups." : "No groups yet. Groups you join will appear here. New invitations are currently saved on this device only."}</p>}
+          {!filtered.length && <p>{groups.length ? "No matching groups." : "No groups yet. Click + New group to create one or join with an invite code."}</p>}
         </section>}
         {tab !== 1 && <section>
           <div className="sectionTitle"><h2>{tab ? "All expenses" : "Recent activity"}</h2>
@@ -248,7 +381,24 @@ export default function Dashboard() {
       {group && <article>
         <div className={"cover " + group.biome}><button aria-label="Close" onClick={() => dialog.current?.close()}><X /></button></div>
         <div className="ledger">
-          <small>{group.members} {group.members === 1 ? "member" : "members"} {demo && " / Sample group"}</small><h2 id="group-title">{group.name}</h2>
+          <div className="ledger-meta-row">
+            <small>{group.members} {group.members === 1 ? "member" : "members"} {demo && " / Sample group"}</small>
+            {group.inviteCode && (
+              <button
+                type="button"
+                className="invite-code-pill"
+                onClick={() => {
+                  navigator.clipboard?.writeText(group.inviteCode || "").catch(() => {});
+                  setCopiedCode(true);
+                  window.setTimeout(() => setCopiedCode(false), 1800);
+                }}
+              >
+                {copiedCode ? <Check size={13} /> : <Copy size={13} />}
+                {copiedCode ? "Copied " + group.inviteCode : "Code: " + group.inviteCode}
+              </button>
+            )}
+          </div>
+          <h2 id="group-title">{group.name}</h2>
           <div className="detail"><span>{status(group.balance)} <b>{!!group.balance && display(group.balance)}</b></span>
             <span>Group spend <b>{display(group.expenses.reduce((s, item) => s + item.amount, 0))}</b></span></div>
 
@@ -297,7 +447,7 @@ export default function Dashboard() {
             <RepaymentsPanel
               roomId={group.id}
               demo={demo}
-              onRepaymentUpdated={() => refreshDashboard(group.id)}
+              onRepaymentUpdated={async () => { await refreshDashboard(group.id); }}
             />
           )}
 
@@ -311,6 +461,82 @@ export default function Dashboard() {
           )}
         </div>
       </article>}
+    </dialog>
+    <dialog ref={createDialog} className="create-group-dialog" aria-labelledby="create-group-title" onClick={e => { if (e.target === createDialog.current) createDialog.current.close(); }}>
+      <div className="create-group-body">
+        <div className="create-group-head">
+          <h2 id="create-group-title">{newGroupMode === "create" ? "New group" : "Join group"}</h2>
+          <button type="button" className="create-close" aria-label="Close" onClick={() => createDialog.current?.close()}><X /></button>
+        </div>
+        <div className="create-mode-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={newGroupMode === "create"} onClick={() => { setNewGroupMode("create"); setNewGroupError(""); }}>Create new</button>
+          <button type="button" role="tab" aria-selected={newGroupMode === "join"} onClick={() => { setNewGroupMode("join"); setNewGroupError(""); }}>Join with code</button>
+        </div>
+        {newGroupMode === "create" ? (
+          <form className="create-group-form" onSubmit={handleCreateGroup}>
+            <div className="cg-field">
+              <span>Group name</span>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                placeholder="e.g. Cebu Weekend, Friday Dinner"
+                value={newGroupName}
+                onChange={e => setNewGroupName(e.target.value)}
+              />
+            </div>
+            <div className="cg-field">
+              <span>Target budget / goal (₱, optional)</span>
+              <input
+                type="number"
+                min="0"
+                max="999999999"
+                step="0.01"
+                placeholder="e.g. 5000"
+                value={newGroupGoal}
+                onChange={e => setNewGroupGoal(e.target.value)}
+              />
+            </div>
+            <div className="cg-field">
+              <span>Cover theme</span>
+              <div className="cg-biomes">
+                {(["beach", "camp", "foodtrip", "class"] as const).map(b => (
+                  <button
+                    key={b}
+                    type="button"
+                    aria-pressed={newGroupBiome === b}
+                    onClick={() => setNewGroupBiome(b)}
+                  >
+                    {b === "foodtrip" ? "Food trip" : b.charAt(0).toUpperCase() + b.slice(1)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {newGroupError && <p className="cg-error" role="alert">{newGroupError}</p>}
+            <button type="submit" className="cg-submit" disabled={newGroupBusy}>
+              {newGroupBusy ? "Creating…" : "Create group"}
+            </button>
+          </form>
+        ) : (
+          <form className="create-group-form" onSubmit={handleJoinGroup}>
+            <div className="cg-field">
+              <span>Invite code</span>
+              <input
+                type="text"
+                required
+                maxLength={12}
+                placeholder="e.g. AB12CD"
+                value={joinCode}
+                onChange={e => setJoinCode(e.target.value.toUpperCase())}
+              />
+            </div>
+            {newGroupError && <p className="cg-error" role="alert">{newGroupError}</p>}
+            <button type="submit" className="cg-submit" disabled={newGroupBusy}>
+              {newGroupBusy ? "Joining…" : "Join group"}
+            </button>
+          </form>
+        )}
+      </div>
     </dialog>
     {group && (
       <ReceiptScanModal

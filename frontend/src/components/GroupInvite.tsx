@@ -6,16 +6,22 @@ import { ArrowUpRight, Check, Copy, Minus, Plus } from "lucide-react";
 import "./group-invite.css";
 import Wordmark from "./Wordmark";
 
-type Group = { name: string; count: number; goal: number };
+type Group = { id?: string; name: string; count: number; goal: number; inviteCode?: string | null };
 const storageKey = "ambagup_local_groups";
 
 function readGroup(value: unknown): Group | null {
   if (!value || typeof value !== "object") return null;
-  const { name, count, goal } = value as Group;
+  const { id, name, count, goal, inviteCode } = value as Group;
   if (typeof name !== "string" || !name.trim() || name.length > 60 ||
       !Number.isInteger(Number(count)) || count < 2 || count > 1000 ||
       !Number.isFinite(Number(goal)) || goal < 1 || goal > 999999999) return null;
-  return { name: name.trim(), count: Number(count), goal: Number(goal) };
+  return {
+    id: typeof id === "string" ? id : undefined,
+    name: name.trim(),
+    count: Number(count),
+    goal: Number(goal),
+    inviteCode: typeof inviteCode === "string" ? inviteCode : null,
+  };
 }
 
 function savedGroups(): Group[] {
@@ -35,6 +41,8 @@ export default function GroupInvite() {
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState<Group | null>(null);
   const [issued, setIssued] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [syncedToCloud, setSyncedToCloud] = useState(false);
   const inviteText = useRef<HTMLTextAreaElement>(null);
   const reduced = useReducedMotion();
   const group = groups[selected];
@@ -42,7 +50,7 @@ export default function GroupInvite() {
   const estimate = Number(goal) >= 1 && numericCount >= 2 && numericCount <= 1000
     ? php(Number(goal) / numericCount) : "—";
   const invitation = group
-    ? `You’re invited to ${group.name}! We’re aiming for ${php(group.goal)} between ${group.count} people, about ${php(group.goal / group.count)} each. Reply here if you’re in!`
+    ? `You’re invited to ${group.name}! We’re aiming for ${php(group.goal)} between ${group.count} people, about ${php(group.goal / group.count)} each.${group.inviteCode ? ` Join on AmbagUp with code ${group.inviteCode}!` : " Reply here if you’re in!"}`
     : "";
 
   function refreshDraft() {
@@ -58,25 +66,66 @@ export default function GroupInvite() {
     return () => window.removeEventListener("ambagup:draft", refreshDraft);
   }, []);
 
-  function create(event: React.FormEvent<HTMLFormElement>) {
+  async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     const entry = readGroup({ name, count, goal });
     if (!entry) {
       setMessage("Enter a group name, a goal and at least two people.");
       return;
     }
+
+    setSubmitting(true);
+    let createdEntry: Group = entry;
+    let savedRemotely = false;
     try {
-      const next = [entry, ...savedGroups()];
+      const token = localStorage.getItem("ambagup_token");
+      if (token) {
+        const res = await fetch("/api/rooms", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + token,
+          },
+          body: JSON.stringify({
+            name: entry.name,
+            targetAmount: entry.goal,
+            biome: "beach",
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success && data.room) {
+          createdEntry = {
+            ...entry,
+            id: data.room.id,
+            inviteCode: data.room.inviteCode ?? null,
+          };
+          savedRemotely = true;
+        } else if (res.status !== 401) {
+          setMessage(data?.error?.message || "Could not save group to your account. Please try again.");
+          setSubmitting(false);
+          return;
+        }
+      }
+
+      const next = [createdEntry, ...savedGroups()];
       localStorage.setItem(storageKey, JSON.stringify(next));
       setGroups(next);
       setSelected(0);
       setIssued(true);
-      setMessage("Group saved in this browser.");
+      setSyncedToCloud(savedRemotely);
+      setMessage(
+        savedRemotely
+          ? "Group created and saved to your dashboard!"
+          : "Saved on this device. Sign in to sync groups to your dashboard."
+      );
       setName("");
       setGoal("");
       setCount("4");
     } catch {
-      setMessage("Couldn’t save the group. Check your browser storage and try again.");
+      setMessage("Couldn’t save the group. Please check your connection and try again.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -139,6 +188,9 @@ export default function GroupInvite() {
                   <button className="fund-button" onClick={copyInvitation}>
                     {message.startsWith("Invitation copied") ? <Check /> : <Copy />} Copy invite
                   </button>
+                  {(syncedToCloud || group.id) && (
+                    <a className="pass-link" href="/dashboard">Open in Dashboard →</a>
+                  )}
                   <button className="pass-link" onClick={() => {
                     setSelected(-1);
                     setMessage("");
@@ -169,7 +221,9 @@ export default function GroupInvite() {
                     </div>
                   </div>
                   <div className="pass-estimate">Estimated share <output>{estimate}</output></div>
-                  <button className="fund-button" type="submit">Create group <ArrowUpRight /></button>
+                  <button className="fund-button" type="submit" disabled={submitting}>
+                    {submitting ? "Creating…" : <>Create group <ArrowUpRight /></>}
+                  </button>
                   {draft && <button type="button" className="pass-link" onClick={() => {
                     setName(draft.name);
                     setCount(String(draft.count));
@@ -178,7 +232,7 @@ export default function GroupInvite() {
                   }}>Use saved fund details</button>}
                 </form>
               )}
-              <p role="status">{message || "Saved on this device only. No live join link yet."}</p>
+              <p role="status">{message || "Sign in to sync created groups straight to your dashboard."}</p>
             </div>
             <div className="pass-stub" key={issued ? "torn" : "attached"} data-issued={issued}>
               <div className="barcode" aria-hidden="true" />

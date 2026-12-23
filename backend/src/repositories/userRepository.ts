@@ -8,7 +8,7 @@ import { supabaseAdmin } from "../lib/supabase";
  * Falls back to in-memory Maps if SUPABASE_SECRET_KEY has not been added yet.
  */
 
-export type AuthProvider = "local" | "google" | "discord" | "facebook";
+export type AuthProvider = "local" | "google" | "discord";
 
 export interface PrivacySettings {
   profileVisibility: "members" | "restricted";

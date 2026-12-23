@@ -195,9 +195,7 @@ export default function ProfileSettingsModal({
       ? "Google Connected"
       : profile.provider === "discord"
         ? "Discord Connected"
-        : profile.provider === "facebook"
-          ? "Facebook Connected"
-          : "Email Account";
+        : "Email Account";
 
   const joinedLabel = profile.createdAt
     ? new Date(profile.createdAt).toLocaleDateString("en-PH", {

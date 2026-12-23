@@ -59,7 +59,7 @@ export default function PrivacyPolicyPage() {
             <ul className="list-disc space-y-1.5 pl-5 text-[15px] leading-relaxed text-[#2c2d27]">
               <li>
                 <strong>Account &amp; Profile Information:</strong> When you sign
-                up with email or continue with Google, Facebook, or Discord, we
+                up with email or continue with Google or Discord, we
                 receive your name, email address (when provided by the
                 provider), and optional profile picture URL.
               </li>
@@ -112,8 +112,8 @@ export default function PrivacyPolicyPage() {
             </p>
             <ul className="list-disc space-y-1.5 pl-5 text-[15px] leading-relaxed text-[#2c2d27]">
               <li>
-                <strong>Supabase</strong> for authentication (including Google,
-                Facebook, and Discord OAuth) and database storage.
+                <strong>Supabase</strong> for authentication (including Google
+                and Discord OAuth) and database storage.
               </li>
               <li>
                 <strong>Google Gemini API</strong> for optional server-side
@@ -153,8 +153,8 @@ export default function PrivacyPolicyPage() {
             </h2>
             <p className="text-[15px] leading-relaxed text-[#2c2d27]">
               You may request deletion of your AmbagUp account and associated
-              personal data (including data obtained via Facebook, Google, or
-              Discord login) at any time:
+              personal data (including data obtained via Google or Discord
+              login) at any time:
             </p>
             <ol className="list-decimal space-y-1.5 pl-5 text-[15px] leading-relaxed text-[#2c2d27]">
               <li>
@@ -169,12 +169,9 @@ export default function PrivacyPolicyPage() {
                 and the email address linked to your account.
               </li>
               <li>
-                To revoke Facebook access directly, go to{" "}
-                <strong>
-                  Facebook Settings &amp; Privacy → Settings → Apps and Websites
-                </strong>
-                , select <strong>AmbagUp</strong>, and click{" "}
-                <strong>Remove</strong>.
+                You can also revoke connected provider access anytime in your{" "}
+                <strong>Google Account → Security → Third-party apps</strong> or{" "}
+                <strong>Discord User Settings → Authorized Apps</strong>.
               </li>
             </ol>
             <p className="text-sm text-[#62645c]">

@@ -1,7 +1,21 @@
 import crypto from "crypto";
 
-const AUTH_SECRET =
-  process.env.AUTH_SECRET || "ambagup-dev-secret-change-in-production";
+const DEV_FALLBACK_AUTH_SECRET = "ambagup-dev-secret-change-in-production";
+
+/**
+ * Resolves the HMAC signing secret dynamically.
+ * Fails closed in production if AUTH_SECRET is missing, too short, or still the dev default.
+ */
+export function resolveAuthSecret(): string {
+  const configured = process.env.AUTH_SECRET?.trim();
+  if (configured && configured.length >= 16 && configured !== DEV_FALLBACK_AUTH_SECRET) {
+    return configured;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET must be set to a strong secret (>= 16 chars) in production.");
+  }
+  return configured || DEV_FALLBACK_AUTH_SECRET;
+}
 
 /**
  * Hash a plaintext password with a random 16-byte salt using Node's scrypt.
@@ -49,8 +63,9 @@ export function signSessionToken(
     JSON.stringify({ alg: "HS256", typ: "JWT" })
   ).toString("base64url");
   const body = Buffer.from(JSON.stringify(fullPayload)).toString("base64url");
+  const secret = resolveAuthSecret();
   const signature = crypto
-    .createHmac("sha256", AUTH_SECRET)
+    .createHmac("sha256", secret)
     .update(`${header}.${body}`)
     .digest("base64url");
   return `${header}.${body}.${signature}`;
@@ -62,9 +77,15 @@ export function signSessionToken(
 export function verifySessionToken(token: string): SessionPayload | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
+  let secret: string;
+  try {
+    secret = resolveAuthSecret();
+  } catch {
+    return null;
+  }
   const [header, body, sig] = parts;
   const expectedSig = crypto
-    .createHmac("sha256", AUTH_SECRET)
+    .createHmac("sha256", secret)
     .update(`${header}.${body}`)
     .digest("base64url");
 
@@ -86,8 +107,8 @@ export function verifySessionToken(token: string): SessionPayload | null {
 }
 
 /**
- * Generate a 6-digit password reset code.
+ * Generate a 6-digit password reset code (100000 through 999999 inclusive).
  */
 export function generateResetCode(): string {
-  return String(crypto.randomInt(100000, 999999));
+  return String(crypto.randomInt(100000, 1000000));
 }

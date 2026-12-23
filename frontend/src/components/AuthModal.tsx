@@ -29,7 +29,7 @@ const screens = {
 };
 type View = keyof typeof screens;
 type Session = { user: AuthUser; token: string };
-const providers = ["Google", "Facebook", "Discord"] as const;
+const providers = ["Google", "Discord"] as const;
 const colors = {
   Sky: "#38bdf8",
   Gold: "#fbbf24",
@@ -48,11 +48,6 @@ function ProviderLogo({ name }: { name: (typeof providers)[number] }) {
           <path fill="#34a853" d="M12 24c3.24 0 5.95-1.07 7.92-2.98l-3.87-3a7.15 7.15 0 0 1-10.8-3.75H1.23v3.1A12 12 0 0 0 12 24Z" />
           <path fill="#fbbc05" d="M5.25 14.27a7.28 7.28 0 0 1 0-4.54V6.62H1.23a12 12 0 0 0 0 10.75Z" />
           <path fill="#ea4335" d="M12 4.75c1.76 0 3.33.6 4.57 1.79l3.41-3.41A11.5 11.5 0 0 0 12 0 12 12 0 0 0 1.23 6.62l4.02 3.11A7.15 7.15 0 0 1 12 4.75Z" />
-        </>
-      ) : name === "Facebook" ? (
-        <>
-          <circle cx="12" cy="12" r="12" fill="#1877f2" />
-          <path fill="white" d="M10 23.8V15H7v-3.5h3V9q0-5 5-5l2.5.2v3.2h-1.8q-1.8 0-1.8 1.9v2.2h3.5l-.55 3.5H14v8.8q-2 .4-4 0Z" />
         </>
       ) : (
         <path fill="#5865f2" fillRule="evenodd" d="M20.3 4.4a19 19 0 0 0-4.8-1.5l-.62 1.26a17 17 0 0 0-5.76 0L8.5 2.9a19 19 0 0 0-4.8 1.5C.65 9 .04 13.41.2 17.67a20 20 0 0 0 5.9 3L7.4 18.6l-1.9-.92.5-.4a14 14 0 0 0 12 0l.5.4-1.9.92 1.3 2.07a20 20 0 0 0 5.9-3C24 13.4 23.35 9 20.3 4.4ZM8 15.6a2 2.35 0 1 0 0-4.7 2 2.35 0 1 0 0 4.7Zm8 0a2 2.35 0 1 0 0-4.7 2 2.35 0 1 0 0 4.7Z" />
@@ -104,7 +99,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
   const [session, setSession] = useState<Session | null>(null);
   const social = view === "login" || view === "register";
   const exchanged = useRef(false);
-  const [oauthEnabled, setOauthEnabled] = useState<Record<"google" | "facebook" | "discord", boolean> | null>(null);
+  const [oauthEnabled, setOauthEnabled] = useState<Record<"google" | "discord", boolean> | null>(null);
 
   useEffect(() => {
     fetch("/api/auth/providers")
@@ -112,11 +107,10 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
       .then((data) =>
         setOauthEnabled({
           google: data.google === true,
-          facebook: data.facebook === true,
           discord: data.discord === true,
         })
       )
-      .catch(() => setOauthEnabled({ google: false, facebook: false, discord: false }));
+      .catch(() => setOauthEnabled({ google: false, discord: false }));
   }, []);
 
   // Cooldown timer for password recovery resend
@@ -168,7 +162,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
       return;
     }
 
-    // 2. Social OAuth PKCE callback (Google, Discord, Facebook)
+    // 2. Social OAuth PKCE callback (Google, Discord)
     const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
     const oauthError = params.get("error") || hashParams.get("error");
     const oauthErrorDesc = params.get("error_description") || hashParams.get("error_description") || "";
@@ -427,7 +421,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
               <>
                 <div className="auth-social">
                   {providers.map((provider) => {
-                    const key = provider.toLowerCase() as "google" | "facebook" | "discord";
+                    const key = provider.toLowerCase() as "google" | "discord";
                     const isReady = oauthEnabled?.[key] === true;
                     const isConnecting = loading && activeProvider === provider;
                     return (
@@ -447,7 +441,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
                 <p id="demo-note">
                   {!oauthEnabled
                     ? "Checking sign-in providers…"
-                    : !oauthEnabled.google && !oauthEnabled.facebook && !oauthEnabled.discord
+                    : !oauthEnabled.google && !oauthEnabled.discord
                       ? "Social sign-in is unavailable. Use your email below."
                       : ""}
                 </p>

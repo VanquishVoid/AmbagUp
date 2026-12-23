@@ -51,7 +51,7 @@ function createInMemoryUserStore(initial: UserRecord[] = []) {
   };
 }
 
-describe("Social OAuth (Facebook, Discord & Google) Integration & Security", () => {
+describe("Social OAuth (Google & Discord) Integration & Security", () => {
   const VALID_VERIFIER = "v".repeat(64);
   let server: http.Server;
   let baseUrl = "";
@@ -63,7 +63,7 @@ describe("Social OAuth (Facebook, Discord & Google) Integration & Security", () 
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    enabledProviders = { google: true, facebook: true, discord: true };
+    enabledProviders = { google: true, discord: true };
     nextIdentity = null;
     userStore = createInMemoryUserStore([
       {
@@ -131,16 +131,16 @@ describe("Social OAuth (Facebook, Discord & Google) Integration & Security", () 
     }
   });
 
-  it("1. GET /api/auth/providers dynamically reports Google, Facebook, and Discord status", async () => {
-    enabledProviders = { google: true, facebook: false, discord: true };
+  it("1. GET /api/auth/providers dynamically reports Google and Discord status", async () => {
+    enabledProviders = { google: true, discord: true };
     const res = await fetch(`${baseUrl}/api/auth/providers`);
     const body = (await res.json()) as any;
     assert.equal(res.status, 200);
-    assert.deepEqual(body, { google: true, facebook: false, discord: true });
+    assert.deepEqual(body, { google: true, discord: true });
   });
 
-  it("2. Starting Facebook & Discord OAuth returns Supabase PKCE authorize URL for allowlisted origins", async () => {
-    for (const provider of ["facebook", "discord"] as const) {
+  it("2. Starting Google & Discord OAuth returns Supabase PKCE authorize URL for allowlisted origins", async () => {
+    for (const provider of ["google", "discord"] as const) {
       const res = await fetch(`${baseUrl}/api/auth/oauth/${provider}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -156,8 +156,8 @@ describe("Social OAuth (Facebook, Discord & Google) Integration & Security", () 
     }
   });
 
-  it("3. Rejects unauthorized redirect destinations (open redirect protection)", async () => {
-    const res = await fetch(`${baseUrl}/api/auth/oauth/facebook`, {
+  it("3. Rejects unauthorized redirect destinations and unsupported providers", async () => {
+    const res = await fetch(`${baseUrl}/api/auth/oauth/discord`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ redirectOrigin: "https://evil.example.com" }),
@@ -165,48 +165,55 @@ describe("Social OAuth (Facebook, Discord & Google) Integration & Security", () 
     const body = (await res.json()) as any;
     assert.equal(res.status, 400);
     assert.equal(body.code, "INVALID_REDIRECT_ORIGIN");
+
+    const unsupported = await fetch(`${baseUrl}/api/auth/oauth/facebook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ redirectOrigin: "http://localhost:3000" }),
+    });
+    assert.equal(unsupported.status, 400);
   });
 
-  it("4. First-time & returning Facebook user creates profile once without overwriting existing profile", async () => {
+  it("4. First-time & returning Google user creates profile once without overwriting existing profile", async () => {
     nextIdentity = {
-      id: "fb-uid-001",
-      email: "maria@facebook.example.com",
+      id: "g-uid-001",
+      email: "maria@gmail.example.com",
       email_confirmed_at: "2026-12-20T12:00:00Z",
-      app_metadata: { provider: "facebook", providers: ["facebook"] },
+      app_metadata: { provider: "google", providers: ["google"] },
       user_metadata: {
         full_name: "Maria Santos",
-        picture: "https://graph.facebook.com/fb-uid-001/picture?type=large",
+        picture: "https://lh3.googleusercontent.com/a/maria-pic",
       },
     };
 
-    const first = await fetch(`${baseUrl}/api/auth/oauth/facebook`, {
+    const first = await fetch(`${baseUrl}/api/auth/oauth/google`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: "fb_auth_code_1", verifier: VALID_VERIFIER }),
+      body: JSON.stringify({ code: "g_auth_code_1", verifier: VALID_VERIFIER }),
     });
     const firstBody = (await first.json()) as any;
     assert.equal(first.status, 200);
     assert.ok(firstBody.token);
-    assert.equal(firstBody.user.id, "facebook_fb-uid-001");
+    assert.equal(firstBody.user.id, "google_g-uid-001");
     assert.equal(firstBody.user.name, "Maria Santos");
-    assert.equal(firstBody.user.provider, "facebook");
-    assert.equal(firstBody.user.avatarUrl, "https://graph.facebook.com/fb-uid-001/picture?type=large");
+    assert.equal(firstBody.user.provider, "google");
+    assert.equal(firstBody.user.avatarUrl, "https://lh3.googleusercontent.com/a/maria-pic");
 
-    // Returning Facebook login with a changed display name must NOT duplicate or overwrite profile
+    // Returning login with a changed display name must NOT duplicate or overwrite profile
     nextIdentity = {
       ...nextIdentity,
       user_metadata: { full_name: "Maria Updated Name" },
     };
-    const returning = await fetch(`${baseUrl}/api/auth/oauth/facebook`, {
+    const returning = await fetch(`${baseUrl}/api/auth/oauth/google`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: "fb_auth_code_2", verifier: VALID_VERIFIER }),
+      body: JSON.stringify({ code: "g_auth_code_2", verifier: VALID_VERIFIER }),
     });
     const retBody = (await returning.json()) as any;
     assert.equal(returning.status, 200);
-    assert.equal(retBody.user.id, "facebook_fb-uid-001");
+    assert.equal(retBody.user.id, "google_g-uid-001");
     assert.equal(retBody.user.name, "Maria Santos");
-    assert.equal(userStore.all().filter((u) => u.id === "facebook_fb-uid-001").length, 1);
+    assert.equal(userStore.all().filter((u) => u.id === "google_g-uid-001").length, 1);
   });
 
   it("5. First-time & returning Discord user syncs global_name & avatar and handles missing email safely", async () => {
@@ -286,7 +293,7 @@ describe("Social OAuth (Facebook, Discord & Google) Integration & Security", () 
   });
 
   it("7. Authorization failure / invalid verifier / disabled provider return safe errors without leaking secrets", async () => {
-    const badVerifier = await fetch(`${baseUrl}/api/auth/oauth/facebook`, {
+    const badVerifier = await fetch(`${baseUrl}/api/auth/oauth/discord`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: "abc", verifier: "too-short" }),
@@ -300,8 +307,8 @@ describe("Social OAuth (Facebook, Discord & Google) Integration & Security", () 
     });
     assert.equal(failedExchange.status, 401);
 
-    enabledProviders.facebook = false;
-    const disabledRes = await fetch(`${baseUrl}/api/auth/oauth/facebook`, {
+    enabledProviders.discord = false;
+    const disabledRes = await fetch(`${baseUrl}/api/auth/oauth/discord`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ redirectOrigin: "http://localhost:3000" }),

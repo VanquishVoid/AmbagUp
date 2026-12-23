@@ -125,7 +125,7 @@ interface DbUserRow {
   avatar_color: string;
   avatar_url?: string | null;
   privacy_settings?: Partial<PrivacySettings> | null;
-  provider: "local" | "google" | "discord" | "facebook";
+  provider: "local" | "google" | "discord";
   password_hash: string | null;
   created_at: string;
 }
@@ -291,8 +291,18 @@ function verifyPassword(password: string, storedHash: string): boolean {
   return derived.length === keyBuf.length && crypto.timingSafeEqual(derived, keyBuf);
 }
 
+const DEV_FALLBACK_AUTH_SECRET = "ambagup-dev-secret-change-in-production";
+
+function resolveWorkerAuthSecret(env: WorkerEnv): string {
+  const configured = env.AUTH_SECRET?.trim();
+  if (!configured || configured.length < 16 || configured === DEV_FALLBACK_AUTH_SECRET) {
+    throw new Error("AUTH_SECRET is not configured properly on Worker.");
+  }
+  return configured;
+}
+
 function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttl = 604800): string {
-  const secret = env.AUTH_SECRET?.trim() || "ambagup-dev-secret-change-in-production";
+  const secret = resolveWorkerAuthSecret(env);
   const full: SessionPayload = { ...payload, exp: Math.floor(Date.now() / 1000) + ttl };
   const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const b = Buffer.from(JSON.stringify(full)).toString("base64url");
@@ -301,7 +311,12 @@ function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttl = 6
 }
 
 function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
-  const secret = env.AUTH_SECRET?.trim() || "ambagup-dev-secret-change-in-production";
+  let secret: string;
+  try {
+    secret = resolveWorkerAuthSecret(env);
+  } catch {
+    return null;
+  }
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [h, b, s] = parts;
@@ -528,18 +543,16 @@ function parseJsonSafe(rawText: string): unknown {
   }
 }
 
-type OAuthProvider = "google" | "discord" | "facebook";
-const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord", "facebook"];
+type OAuthProvider = "google" | "discord";
+const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord"];
 const OAUTH_META: Record<OAuthProvider, { label: string; color: string; scopes?: string }> = {
   google: { label: "Google", color: "#ceff00" },
   discord: { label: "Discord", color: "#5865f2", scopes: "identify email" },
-  facebook: { label: "Facebook", color: "#1877f2", scopes: "email public_profile" },
 };
 const PROVIDER_LABELS: Record<string, string> = {
   local: "Email & Password",
   google: "Google",
   discord: "Discord",
-  facebook: "Facebook",
 };
 
 function sanitizeHttpsUrl(raw: unknown): string | null {
@@ -556,12 +569,11 @@ function sanitizeHttpsUrl(raw: unknown): string | null {
 
 async function getEnabledOAuthProviders(url: string, pubKey: string): Promise<Record<OAuthProvider, boolean>> {
   const res = await fetch(`${url}/auth/v1/settings`, { headers: { apikey: pubKey }, signal: AbortSignal.timeout(6000) });
-  if (!res.ok) return { google: false, discord: false, facebook: false };
+  if (!res.ok) return { google: false, discord: false };
   const ext = ((await res.json()) as { external?: Record<string, boolean> }).external ?? {};
   return {
     google: ext.google === true,
     discord: ext.discord === true,
-    facebook: ext.facebook === true,
   };
 }
 
@@ -674,8 +686,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
   if (method === "GET" && path === "/api/auth/providers") {
     const providers =
       cfg && cfg.pub
-        ? await getEnabledOAuthProviders(cfg.url, cfg.pub).catch(() => ({ google: false, discord: false, facebook: false }))
-        : { google: false, discord: false, facebook: false };
+        ? await getEnabledOAuthProviders(cfg.url, cfg.pub).catch(() => ({ google: false, discord: false }))
+        : { google: false, discord: false };
     return json(providers, 200, { "Cache-Control": "private, max-age=60" });
   }
 
@@ -683,7 +695,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     return json({ success: true, message: "Signed out." });
   }
 
-  const oauthMatch = method === "POST" ? path.match(/^\/api\/auth\/(?:(google)|oauth\/(google|discord|facebook))$/) : null;
+  const oauthMatch = method === "POST" ? path.match(/^\/api\/auth\/(?:(google)|oauth\/(google|discord))$/) : null;
   if (oauthMatch) {
     const provider = (oauthMatch[1] || oauthMatch[2]) as OAuthProvider;
     const meta = OAUTH_META[provider];
@@ -810,6 +822,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
   if (method === "POST" && path === "/api/auth/register") {
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const ip = request.headers.get("CF-Connecting-IP") || "anon";
+    const ra = checkRate(`register:${ip}`, 10);
+    if (ra !== null) return json({ error: "Too many registration attempts. Please wait a few minutes.", code: "RATE_LIMIT_EXCEEDED" }, 429, { "Retry-After": String(ra) });
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
@@ -830,6 +845,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
   if (method === "POST" && path === "/api/auth/login") {
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const ip = request.headers.get("CF-Connecting-IP") || "anon";
+    const ra = checkRate(`login:${ip}`, 20);
+    if (ra !== null) return json({ error: "Too many login attempts. Please wait a few minutes.", code: "RATE_LIMIT_EXCEEDED" }, 429, { "Retry-After": String(ra) });
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
@@ -896,6 +914,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
   if (method === "POST" && path === "/api/auth/change-password") {
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const ip = request.headers.get("CF-Connecting-IP") || "anon";
+    const ra = checkRate(`changepw:${ip}`, 10);
+    if (ra !== null) return json({ error: "Too many password change attempts. Please wait a few minutes.", code: "RATE_LIMIT_EXCEEDED" }, 429, { "Retry-After": String(ra) });
     const user = await authenticate(request, env, cfg);
     if (!user) return json({ error: "Invalid or expired session token." }, 401);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1815,7 +1836,11 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
-      return handleApi(request, env, url);
+      try {
+        return await handleApi(request, env, url);
+      } catch {
+        return json({ error: "Service temporarily unavailable. Please try again." }, 503);
+      }
     }
     return env.ASSETS.fetch(request);
   },

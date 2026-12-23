@@ -28,6 +28,9 @@ export interface AuthRouterDeps {
   recovery?: RecoveryServiceDeps;
   recoveryRateLimiter?: RequestHandler;
   verifyRateLimiter?: RequestHandler;
+  loginRateLimiter?: RequestHandler;
+  registerRateLimiter?: RequestHandler;
+  changePasswordRateLimiter?: RequestHandler;
 }
 
 function handle(action: (req: Request, res: Response) => Promise<void>) {
@@ -90,8 +93,35 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       message: "Too many verification attempts. Please wait a few minutes before trying again.",
     });
 
+  const loginRateLimiter =
+    deps.loginRateLimiter ??
+    createRateLimiter({
+      windowMs: 15 * 60 * 1000,
+      maxRequests: 20,
+      code: "RATE_LIMIT_EXCEEDED",
+      message: "Too many login attempts. Please wait a few minutes before trying again.",
+    });
+
+  const registerRateLimiter =
+    deps.registerRateLimiter ??
+    createRateLimiter({
+      windowMs: 15 * 60 * 1000,
+      maxRequests: 10,
+      code: "RATE_LIMIT_EXCEEDED",
+      message: "Too many registration attempts. Please wait a few minutes before trying again.",
+    });
+
+  const changePasswordRateLimiter =
+    deps.changePasswordRateLimiter ??
+    createRateLimiter({
+      windowMs: 15 * 60 * 1000,
+      maxRequests: 10,
+      code: "RATE_LIMIT_EXCEEDED",
+      message: "Too many password change attempts. Please wait a few minutes before trying again.",
+    });
+
   // POST /api/auth/register
-  router.post("/register", handle(async (req, res) => {
+  router.post("/register", registerRateLimiter, handle(async (req, res) => {
     const { email, password, name, avatarColor } = req.body ?? {};
 
     if (!email || typeof email !== "string" || !email.includes("@")) {
@@ -138,7 +168,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
   }));
 
   // POST /api/auth/login
-  router.post("/login", handle(async (req, res) => {
+  router.post("/login", loginRateLimiter, handle(async (req, res) => {
     const { email, password } = req.body ?? {};
 
     if (!email || !password) {
@@ -178,7 +208,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       return;
     }
     const { provider } = req.body ?? {};
-    const allowed: AuthProvider[] = ["google", "discord", "facebook"];
+    const allowed: AuthProvider[] = ["google", "discord"];
 
     if (!allowed.includes(provider)) {
       res.status(400).json({ error: "Unsupported OAuth provider." });
@@ -416,7 +446,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
   }));
 
   // POST /api/auth/change-password — Authenticated password change for accounts with password auth
-  router.post("/change-password", handle(async (req, res) => {
+  router.post("/change-password", changePasswordRateLimiter, handle(async (req, res) => {
     const header = req.headers.authorization;
     if (!header || !header.startsWith("Bearer ")) {
       res.status(401).json({ error: "Missing authorization token." });

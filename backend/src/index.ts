@@ -13,6 +13,7 @@ import paymentsRouter from "./routes/payments";
 import roomsRouter from "./routes/rooms";
 import { createMessagesRouter } from "./routes/messages";
 import { isSupabaseConfigured } from "./lib/supabase";
+import { attachAuthenticatedSocketHandlers } from "./lib/socketAuth";
 import { isEmailProviderConfigured } from "./services/emailService";
 
 dotenv.config();
@@ -95,43 +96,8 @@ app.get("/api/trips", (_req, res) => {
   res.json({ trips: sampleTrips });
 });
 
-// Real-time Messenger-style Group Chat & Live Money Pot sockets
-io.on("connection", (socket) => {
-  socket.on("join_room", (roomId: string) => {
-    socket.join(roomId);
-  });
-
-  socket.on(
-    "send_message",
-    (payload: { roomId: string; sender: string; text: string; type?: string }) => {
-      io.to(payload.roomId).emit("receive_message", {
-        ...payload,
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        timestamp: new Date().toISOString(),
-      });
-    }
-  );
-
-  socket.on(
-    "contribute_pot",
-    (payload: { roomId: string; sender: string; amount: number }) => {
-      const trip = sampleTrips.find((t) => t.id === payload.roomId);
-      if (trip) {
-        trip.currentAmount = Math.min(
-          trip.targetAmount,
-          trip.currentAmount + payload.amount
-        );
-        io.to(payload.roomId).emit("pot_updated", {
-          roomId: payload.roomId,
-          currentAmount: trip.currentAmount,
-          targetAmount: trip.targetAmount,
-          lastContributor: payload.sender,
-          lastAmount: payload.amount,
-        });
-      }
-    }
-  );
-});
+// Real-time Group Chat sockets (authenticated + room-membership verified)
+attachAuthenticatedSocketHandlers(io);
 
 server.listen(PORT, process.env.BIND_HOST, () => {
   console.log(`AmbagUp backend listening on http://localhost:${PORT}`);

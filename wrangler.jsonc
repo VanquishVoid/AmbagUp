@@ -1,6 +1,6 @@
 {
   "$schema": "https://developers.cloudflare.com/schemas/wrangler-config.json",
-  "name": "app",
+  "name": "ambagup",
   "main": "backend/dist/worker.mjs",
   "no_bundle": true,
   "compatibility_date": "2026-12-20",
@@ -24,8 +24,8 @@
   // Secrets (SUPABASE_SECRET_KEY, GEMINI_API_KEY, AUTH_SECRET, BREVO_API_KEY, RESEND_API_KEY)
   // stay safely stored in Cloudflare Dashboard -> Workers & Pages -> app -> Settings -> Variables and Secrets.
   "vars": {
-    "FRONTEND_URL": "https://app.ambagup.workers.dev",
-    "ALLOWED_ORIGINS": "https://app.ambagup.workers.dev,http://localhost:3000",
+    "FRONTEND_URL": "https://ambagup.devbased.workers.dev",
+    "ALLOWED_ORIGINS": "https://ambagup.devbased.workers.dev,http://localhost:3000",
     "SUPABASE_URL": "https://vpbhypymupgqxvpkvtao.supabase.co",
     "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_fEieONsezoWlHygfMni2Kw_qEfK0CO9",
     "GEMINI_MODEL": "gemini-3-flash-preview",

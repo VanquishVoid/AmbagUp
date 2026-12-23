@@ -76,7 +76,7 @@ async function bundleWorker() {
     ensureInstalled(frontendDir);
     run("npm run build", frontendDir, {
       STATIC_EXPORT: "1",
-      NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || "https://app.ambagup.workers.dev",
+      NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || "https://ambagup.devbased.workers.dev",
     });
   }
 

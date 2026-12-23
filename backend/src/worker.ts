@@ -39,12 +39,92 @@ interface SessionPayload {
   exp: number;
 }
 
+interface PrivacySettings {
+  profileVisibility: "members" | "restricted";
+  hideEmail: boolean;
+  showAvatar: boolean;
+  showActivityStats: boolean;
+}
+
+const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
+  profileVisibility: "members",
+  hideEmail: true,
+  showAvatar: true,
+  showActivityStats: true,
+};
+
+function normalizePrivacySettings(
+  input?: Partial<PrivacySettings> | Record<string, unknown> | null,
+  base: PrivacySettings = DEFAULT_PRIVACY_SETTINGS
+): PrivacySettings {
+  const src = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const vis = src.profileVisibility;
+  return {
+    profileVisibility: vis === "restricted" || vis === "members" ? vis : base.profileVisibility,
+    hideEmail: typeof src.hideEmail === "boolean" ? src.hideEmail : base.hideEmail,
+    showAvatar: typeof src.showAvatar === "boolean" ? src.showAvatar : base.showAvatar,
+    showActivityStats:
+      typeof src.showActivityStats === "boolean" ? src.showActivityStats : base.showActivityStats,
+  };
+}
+
+function validateAvatarUrl(
+  value: unknown
+): { valid: true; value: string | null } | { valid: false; error: string } {
+  if (value === null || value === "") return { valid: true, value: null };
+  if (typeof value !== "string") return { valid: false, error: "Invalid profile picture format." };
+  const trimmed = value.trim();
+  if (!trimmed) return { valid: true, value: null };
+  if (trimmed.startsWith("data:")) {
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+      return { valid: false, error: "Profile picture must be a valid JPG, PNG, or WebP image." };
+    }
+    if (trimmed.length > 350_000) {
+      return { valid: false, error: "Profile picture is too large. Please choose a smaller image." };
+    }
+    return { valid: true, value: trimmed };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || trimmed.length > 2048) {
+      return { valid: false, error: "Profile picture URL must use HTTPS." };
+    }
+    return { valid: true, value: trimmed };
+  } catch {
+    return { valid: false, error: "Invalid profile picture URL." };
+  }
+}
+
+function validateStrongPassword(
+  password: unknown,
+  confirmPassword?: unknown
+): { valid: boolean; error?: string; code?: string } {
+  if (typeof password !== "string" || password.length < 8) {
+    return { valid: false, code: "WEAK_PASSWORD", error: "Password must be at least 8 characters long." };
+  }
+  if (password.length > 128) {
+    return { valid: false, code: "WEAK_PASSWORD", error: "Password must be 128 characters or fewer." };
+  }
+  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+    return {
+      valid: false,
+      code: "WEAK_PASSWORD",
+      error: "Password must include an uppercase letter, a lowercase letter, and a number.",
+    };
+  }
+  if (confirmPassword !== undefined && password !== confirmPassword) {
+    return { valid: false, code: "PASSWORD_MISMATCH", error: "Passwords do not match." };
+  }
+  return { valid: true };
+}
+
 interface DbUserRow {
   id: string;
   email: string;
   name: string;
   avatar_color: string;
   avatar_url?: string | null;
+  privacy_settings?: Partial<PrivacySettings> | null;
   provider: "local" | "google" | "discord" | "facebook";
   password_hash: string | null;
   created_at: string;
@@ -238,16 +318,26 @@ function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
 }
 
 function toSafeUser(row: DbUserRow) {
-  return { id: row.id, email: row.email, name: row.name, avatarColor: row.avatar_color, avatarUrl: row.avatar_url ?? null, provider: row.provider, createdAt: row.created_at };
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    avatarColor: row.avatar_color,
+    avatarUrl: row.avatar_url ?? null,
+    privacySettings: normalizePrivacySettings(row.privacy_settings),
+    hasPassword: Boolean(row.password_hash),
+    provider: row.provider,
+    createdAt: row.created_at,
+  };
 }
 
 async function findUserById(cfg: { url: string; secret: string }, id: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
 async function findUserByEmail(cfg: { url: string; secret: string }, email: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
@@ -760,7 +850,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const user = await authenticate(request, env, cfg);
     if (!user) return json({ error: "Invalid or expired session token." }, 401);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const patch: Record<string, string> = {};
+    const patch: Record<string, unknown> = {};
     if (body.name !== undefined) {
       const cleanName = typeof body.name === "string" ? body.name.trim().slice(0, 40) : "";
       if (!cleanName) return json({ error: "Display name cannot be empty." }, 400);
@@ -771,11 +861,26 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       if (!/^#[0-9a-fA-F]{6}$/.test(cleanColor)) return json({ error: "Please select a valid avatar color." }, 400);
       patch.avatar_color = cleanColor;
     }
+    if (body.avatarUrl !== undefined) {
+      const check = validateAvatarUrl(body.avatarUrl);
+      if (!check.valid) return json({ error: check.error }, 400);
+      patch.avatar_url = check.value;
+    }
+    if (body.privacySettings !== undefined) {
+      if (!body.privacySettings || typeof body.privacySettings !== "object" || Array.isArray(body.privacySettings)) {
+        return json({ error: "Invalid privacy settings payload." }, 400);
+      }
+      const p = body.privacySettings as Record<string, unknown>;
+      if (p.profileVisibility !== undefined && p.profileVisibility !== "members" && p.profileVisibility !== "restricted") {
+        return json({ error: "Invalid profile visibility option." }, 400);
+      }
+      patch.privacy_settings = normalizePrivacySettings(p, normalizePrivacySettings(user.privacy_settings));
+    }
     let updated = user;
     if (Object.keys(patch).length > 0) {
       const upd = await sbRest<DbUserRow[]>(
         cfg,
-        `users?id=eq.${encodeURIComponent(user.id)}&select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at`,
+        `users?id=eq.${encodeURIComponent(user.id)}&select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at`,
         { method: "PATCH", prefer: "return=representation", body: patch }
       );
       if (!upd.ok || !upd.data?.[0]) return json({ error: "Could not update profile." }, 500);
@@ -787,6 +892,31 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       user: safe,
       token: signToken(env, { sub: updated.id, email: updated.email, name: updated.name, avatarColor: updated.avatar_color, provider: updated.provider }),
     });
+  }
+
+  if (method === "POST" && path === "/api/auth/change-password") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const user = await authenticate(request, env, cfg);
+    if (!user) return json({ error: "Invalid or expired session token." }, 401);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!user.password_hash) {
+      return json({ error: "Your account signs in with a social provider. Use password recovery to set a backup password.", code: "OAUTH_ACCOUNT_NO_PASSWORD" }, 400);
+    }
+    if (typeof body.currentPassword !== "string" || !verifyPassword(body.currentPassword, user.password_hash)) {
+      return json({ error: "Current password is incorrect.", code: "INVALID_CURRENT_PASSWORD" }, 401);
+    }
+    const check = validateStrongPassword(body.newPassword, body.confirmPassword);
+    if (!check.valid) return json({ error: check.error, code: check.code }, 400);
+    if (verifyPassword(String(body.newPassword), user.password_hash)) {
+      return json({ error: "New password must be different from your current password." }, 400);
+    }
+    const upd = await sbRest<DbUserRow[]>(
+      cfg,
+      `users?id=eq.${encodeURIComponent(user.id)}&select=id`,
+      { method: "PATCH", prefer: "return=representation", body: { password_hash: hashPassword(String(body.newPassword)) } }
+    );
+    if (!upd.ok || !upd.data?.[0]) return json({ error: "Could not update password." }, 500);
+    return json({ success: true, message: "Password updated successfully." });
   }
 
   // Password Recovery routes

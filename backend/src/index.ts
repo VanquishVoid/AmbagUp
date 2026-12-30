@@ -1,3 +1,6 @@
+import { verifyRoomAccess } from "./middleware/auth";
+import { verifySessionToken } from "./utils/authCrypto";
+import { userRepository } from "./repositories/userRepository";
 import "dotenv/config";
 import cors from "cors";
 import dashboard, { createGroup } from "./routes/dashboard";
@@ -33,6 +36,8 @@ app.get("/api/dashboard", dashboard);
 app.post("/api/groups", createGroup);
 
 const io = new Server(server, {
+  addTrailingSlash: false,
+  maxHttpBufferSize: 8192,
   cors: {
     origin: FRONTEND_URL,
     methods: ["GET", "POST"],
@@ -81,6 +86,7 @@ app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
     service: "ambagup-backend",
+    ...(process.env.LOCAL_FIXTURE === "1" && process.env.SUPABASE_URL === "http://127.0.0.1:55486" ? {localFixture:true} : {}),
     supabaseConfigured: isSupabaseConfigured,
     emailConfigured: isEmailProviderConfigured(),
     geminiConfigured: Boolean(geminiKey && geminiKey !== "your_api_key_here"),
@@ -93,42 +99,23 @@ app.get("/api/trips", (_req, res) => {
   res.json({ trips: sampleTrips });
 });
 
-// Real-time Messenger-style Group Chat & Live Money Pot sockets
-io.on("connection", (socket) => {
-  socket.on("join_room", (roomId: string) => {
-    socket.join(roomId);
-  });
-
-  socket.on(
-    "send_message",
-    (payload: { roomId: string; sender: string; text: string; type?: string }) => {
-      io.to(payload.roomId).emit("receive_message", {
-        ...payload,
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        timestamp: new Date().toISOString(),
-      });
-    }
-  );
-
-  socket.on(
-    "contribute_pot",
-    (payload: { roomId: string; sender: string; amount: number }) => {
-      const trip = sampleTrips.find((t) => t.id === payload.roomId);
-      if (trip) {
-        trip.currentAmount = Math.min(
-          trip.targetAmount,
-          trip.currentAmount + payload.amount
-        );
-        io.to(payload.roomId).emit("pot_updated", {
-          roomId: payload.roomId,
-          currentAmount: trip.currentAmount,
-          targetAmount: trip.targetAmount,
-          lastContributor: payload.sender,
-          lastAmount: payload.amount,
-        });
-      }
-    }
-  );
+// Broadcast invalidations only. Every read and mutation goes through the authenticated API.
+app.set("io",io);
+io.use(async (socket,next) => {
+  try {
+    const {token,roomId} = socket.handshake.auth;
+    const session = typeof token === "string" && token.length <= 4096 && verifySessionToken(token);
+    if (!session || typeof roomId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(roomId)) throw Error();
+    const user = await userRepository.findById(session.sub);
+    if (!user || !(await verifyRoomAccess(user.id,roomId)).allowed) throw Error();
+    socket.data.room = "room:" + roomId;
+    next();
+  } catch { next(new Error("Access denied")); }
+});
+io.on("connection",socket => {
+  socket.join(socket.data.room);
+  const expiry = setTimeout(() => socket.disconnect(true), 15 * 60_000);
+  socket.once("disconnect",()=>clearTimeout(expiry));
 });
 
 server.listen(PORT, process.env.BIND_HOST, () => {

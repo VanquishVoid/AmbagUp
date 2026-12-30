@@ -30,6 +30,8 @@ export interface ScannedItem {
 }
 
 export interface ConfirmedExpensePayload {
+  splitMode?: string;
+  shares?: Record<string,number> | {member:string;amount:number|null}[];
   roomId: string;
   title: string;
   totalAmount: number;
@@ -85,6 +87,8 @@ interface BackendScanResponse {
 }
 
 interface ReceiptScanModalProps {
+  correction?:{title:string;date:string;amount:number;edit?:{shares:Record<string,number>}};
+  members?: {id:string;name:string}[];
   isOpen: boolean;
   initialMode: "scan" | "manual";
   roomId: string;
@@ -118,6 +122,7 @@ export default function ReceiptScanModal({
   initialMode,
   roomId,
   roomName,
+  members = [],correction,
   demo = false,
   onClose,
   onConfirmExpense,
@@ -134,6 +139,8 @@ export default function ReceiptScanModal({
 
   const [errorMsg, setErrorMsg] = useState("");
   const [canManualFallback, setCanManualFallback] = useState(true);
+  const [splitMode,setSplitMode] = useState("equal");
+  const [portions,setPortions] = useState<Record<string,string>>({});
   const [saving, setSaving] = useState(false);
 
   // Review / editable expense fields
@@ -169,6 +176,8 @@ export default function ReceiptScanModal({
     setCanManualFallback(true);
     setSaving(false);
 
+    setSplitMode("equal");
+    setPortions({});
     setMerchant("");
     setDate(new Date().toISOString().slice(0, 10));
     setTime("");
@@ -195,6 +204,13 @@ export default function ReceiptScanModal({
 
     if (isOpen) {
       resetAll(initialMode);
+      if(correction?.edit){
+        setMerchant(correction.title);
+        setDate(correction.date.slice(0,10));
+        setTotal(correction.amount.toFixed(2));
+        setSplitMode("exact");
+        setPortions(Object.fromEntries(Object.entries(correction.edit.shares).map(([id,share])=>[id,String(share)])));
+      }
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
@@ -399,9 +415,17 @@ export default function ReceiptScanModal({
       return;
     }
 
+    if ((currency.trim() || "PHP").toUpperCase() !== "PHP") return setErrorMsg("Convert the receipt to PHP before saving.");
+    const entries = items.filter(item=>item.name.trim());
+    const shares = splitMode==="equal" ? undefined : splitMode==="itemized"
+      ? entries.map(item=>({ member:portions[item.id],amount:parseOptionalNumber(item.subtotal) }))
+      : Object.fromEntries(members.map(m=>[m.id,Number(portions[m.id]||0)]));
+    if (splitMode==="itemized" && (!entries.length || entries.some(i=>!portions[i.id])))
+      return setErrorMsg("Assign every line item to a member.");
     setSaving(true);
     try {
       await onConfirmExpense({
+        splitMode, shares,
         roomId,
         title: cleanTitle,
         totalAmount: numericTotal,
@@ -427,6 +451,8 @@ export default function ReceiptScanModal({
     }
   }
 
+  const alertRef=useRef<HTMLSpanElement>(null);
+  useEffect(()=>{if(errorMsg)alertRef.current?.focus()},[errorMsg]);
   if (!isOpen) return null;
 
   return (
@@ -448,7 +474,7 @@ export default function ReceiptScanModal({
           <h2 id="rscan-title">
             {step === "upload" && "Scan Receipt"}
             {step === "scanning" && "Scanning Receipt"}
-            {step === "review" && (confidence ? "Review Extracted Expense" : "Add Expense")}
+            {step === "review" && (correction?"Correct expense":confidence ? "Review Extracted Expense" : "Add Expense")}
           </h2>
         </div>
         <button
@@ -484,7 +510,7 @@ export default function ReceiptScanModal({
           <div className="rscan-alert rscan-alert-error" role="alert">
             <div className="rscan-alert-head">
               <AlertTriangle size={18} />
-              <span>{errorMsg}</span>
+              <span tabIndex={-1} role="alert" ref={alertRef}>{errorMsg}</span>
             </div>
             {step === "upload" && canManualFallback && (
               <div className="rscan-alert-actions">
@@ -923,6 +949,32 @@ export default function ReceiptScanModal({
                 </div>
               </div>
 
+              {!!members.length && <div className="rscan-field">
+                {correction&&<p>Saved shares are shown as exact amounts. Check each share or choose a new split. Pending or approved repayments lock this bill.</p>}
+                <label>Split bill
+                  <select className="rscan-input" value={splitMode} onChange={e=>{setSplitMode(e.target.value);setPortions({});}}>
+                    <option value="equal">Equally · {members.length} members</option>
+                    <option value="exact">Exact amounts in PHP</option>
+                    <option value="percentage">Percentage</option>
+                    <option value="itemized">By receipt item</option>
+                  </select>
+                </label>
+                {splitMode==="itemized" ? <>
+                  <small>Assign each item once. Subtotals must match the final total. Use exact amounts for shared fees.</small>
+                  {items.filter(i=>i.name.trim()).map(i=><label key={i.id}>{i.name} · ₱{i.subtotal}
+                    <select className="rscan-input" value={portions[i.id]||""} onChange={e=>setPortions({...portions,[i.id]:e.target.value})}>
+                      <option value="">Choose member</option>
+                      {members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                    </select>
+                  </label>)}
+                </> : splitMode!=="equal" && <>
+                  <small>{splitMode==="percentage"?"Shares must total 100%.":"Shares must match the final total."}</small>
+                  {members.map(m=><label key={m.id}>{m.name} · {splitMode==="percentage"?"%":"PHP"}
+                    <input className="rscan-input" type="number" min="0" step="0.01" placeholder="0" value={portions[m.id]||""}
+                      onChange={e=>setPortions({...portions,[m.id]:e.target.value})}/>
+                  </label>)}
+                </>}
+              </div>}
               <div className="rscan-total-row">
                 <div>
                   <div className="rscan-field-label">
@@ -1040,7 +1092,7 @@ export default function ReceiptScanModal({
                   </>
                 ) : (
                   <>
-                    <Check size={16} /> Confirm Expense
+                    <Check size={16} /> {correction?"Save correction":"Confirm Expense"}
                   </>
                 )}
               </button>

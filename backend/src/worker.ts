@@ -1,3 +1,11 @@
+import {correctionParams,correctionFailure,proofMetadata,proofFingerprint,paymentView} from "./services/expenseChanges";
+import { liquidation,paymentParams,type Ledger } from "./services/liquidation";
+import { roomSummary, type Snapshot } from "./services/settlement";
+import { splitExpense } from "./services/splits";
+import { activityParams, roleParams } from "./services/activity";
+import { groupParams, newGroup, type CreatedGroup } from "./services/group";
+import { balance, cents } from "./services/balance";
+import { ReviewError, type ReviewResult, reviewedPayment, reviewParams } from "./services/repaymentReview";
 import { Buffer } from "node:buffer";
 import crypto from "node:crypto";
 import {
@@ -6,6 +14,7 @@ import {
   validateAndNormalizeReceipt,
 } from "./services/receiptValidation";
 import {
+  PAYMENT_PROOF_PROMPT,
   computeGroupFinancialSummary,
   validateParsedChatResponse,
   validatePaymentProofResponse,
@@ -115,11 +124,6 @@ const CHAT_SCHEMA = {
   required: ["intent", "confidence", "uncertainFields", "warnings"],
 };
 
-const PROOF_PROMPT = `Extract ONLY visibly present transaction fields from this payment screenshot (GCash/Maya/Bank/etc).
-1. Never invent missing fields; use null if unclear. 2. Set isPaymentProof=false if not a payment proof.
-3. Extract payerName, recipientName, amount, currency (PHP when pesos shown), date (YYYY-MM-DD), time (HH:MM), referenceNumber, paymentMethod, transactionStatus.
-4. Put blurry/uncertain fields in uncertainFields and notes in warnings. Set confidence to high/medium/low.`;
-
 const PROOF_SCHEMA = {
   type: "OBJECT",
   properties: {
@@ -190,7 +194,12 @@ async function sbRest<T>(
   });
   if (!res.ok) return { data: null, ok: false, status: res.status };
   const text = await res.text();
-  return { data: text ? (JSON.parse(text) as T) : null, ok: true, status: res.status };
+  const data = text ? JSON.parse(text) : null;
+  if (options.prefer === "count=exact") {
+    const count = res.headers.get("content-range")?.split("/")[1];
+    if (!Array.isArray(data) || !count || data.length !== Number(count)) return {data:null,ok:false,status:503};
+  }
+  return {data,ok:true,status:res.status};
 }
 
 async function canRepay(cfg: { url: string; secret: string }, room: string, expense: string | null, user: string | null, amount: number) {
@@ -297,58 +306,6 @@ async function getRoomAccess(
   return { allowed: false };
 }
 
-function cents(v: unknown) {
-  if (typeof v !== "number" || v < 0) return NaN;
-  const r = Math.round(v * 100);
-  return Number.isSafeInteger(r) && Math.abs(r / 100 - v) < 1e-7 ? r : NaN;
-}
-
-function computeBalance(
-  user: string,
-  expenses: Array<{ id: string; total_amount: number; paid_by: string | null; splits: unknown }>,
-  payments: Array<{ expense_id: string | null; user_id: string; amount: number; status: string }>
-) {
-  let net = 0;
-  const outstanding = new Map<string, Map<string, number>>();
-  const byId = new Map(expenses.map((e) => [e.id, e]));
-  for (const e of expenses) {
-    if (!e.paid_by || !e.splits || typeof e.splits !== "object" || Array.isArray(e.splits)) return null;
-    const shares = Object.entries(e.splits).map(([id, amt]) => [id, cents(amt)] as const);
-    const total = cents(Number(e.total_amount));
-    if (!shares.length || shares.reduce((s, [, a]) => s + a, 0) !== total) return null;
-    outstanding.set(e.id, new Map(shares));
-    if (e.paid_by === user) net += total;
-    net -= shares.find(([id]) => id === user)?.[1] ?? 0;
-  }
-  for (const p of payments) {
-    if (["pending", "rejected"].includes(p.status)) continue;
-    const e = p.expense_id && byId.get(p.expense_id);
-    if (!e || p.status !== "verified" || p.user_id === e.paid_by) return null;
-    const amt = cents(Number(p.amount));
-    const rem = outstanding.get(e.id);
-    const due = rem?.get(p.user_id);
-    if (!rem || due === undefined || !(amt > 0 && amt <= due)) return null;
-    rem.set(p.user_id, due - amt);
-    if (p.user_id === user) net += amt;
-    if (e.paid_by === user) net -= amt;
-  }
-  return Number.isSafeInteger(net) ? net / 100 : null;
-}
-
-function buildEqualSplits(memberIds: string[], totalAmount: number): Record<string, number> {
-  const uniqueIds = Array.from(new Set(memberIds));
-  const totalCents = Math.round(totalAmount * 100);
-  const base = Math.floor(totalCents / uniqueIds.length);
-  let rem = totalCents - base * uniqueIds.length;
-  const splits: Record<string, number> = {};
-  for (const id of uniqueIds) {
-    const share = base + (rem > 0 ? 1 : 0);
-    if (rem > 0) rem--;
-    splits[id] = share / 100;
-  }
-  return splits;
-}
-
 function detectMimeAndValidate(buffer: Buffer, declaredMime: string): "image/jpeg" | "image/png" | "image/webp" | { status: number; code: string; message: string } {
   if (buffer.length === 0) return { status: 400, code: "MISSING_IMAGE", message: "No image was uploaded." };
   if (buffer.length > MAX_IMAGE_BYTES) return { status: 413, code: "IMAGE_TOO_LARGE", message: "Image exceeds 8 MB." };
@@ -408,12 +365,13 @@ async function callGemini(
   let lastStatus = 503;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     let res: Response;
     try {
       res = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        redirect:"error",
         signal: AbortSignal.timeout(25_000),
         body: JSON.stringify({
           contents: [{ role: "user", parts }],
@@ -556,6 +514,25 @@ async function sendRecoveryEmailViaProvider(env: WorkerEnv, to: string, name: st
   }
 }
 
+async function boundedBytes(request:Request,limit:number){
+ const reader=request.body?.getReader();
+ if(!reader)return null;
+ const chunks:Uint8Array[]=[];
+ let size=0;
+ while(true){
+   const {done,value}=await reader.read();
+   if(done)break;
+   size+=value.length;
+   if(size>limit){void reader.cancel();return undefined}
+   chunks.push(value);
+ }
+ return Buffer.concat(chunks);
+}
+async function boundedJson(request:Request){
+ const bytes=await boundedBytes(request,102400);
+ if(!bytes)return bytes;
+ try{return JSON.parse(bytes.toString("utf8")) as Record<string,unknown>|null}catch{return null}
+}
 async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
   const path = url.pathname;
   const method = request.method.toUpperCase();
@@ -927,17 +904,17 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const user = await authenticate(request, env, cfg);
     if (!user) return json({ error: "Sign in to view your groups." }, 401);
     try {
-      const mem = await sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&user_id=eq.${encodeURIComponent(user.id)}`);
+      const mem = await sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&user_id=eq.${encodeURIComponent(user.id)}`, {prefer:"count=exact"});
       if (!mem.ok || !mem.data) throw new Error();
       const ids = mem.data.map((m) => m.room_id);
-      if (!ids.length) return json({ name: user.name, groups: [] });
+      if (!ids.length) return json({ name: user.name, userId:user.id, groups: [] });
 
       const inFilter = `in.(${ids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
       const [roomsRes, membersRes, expensesRes, paymentsRes] = await Promise.all([
-        sbRest<Array<{ id: string; name: string; biome: string; invite_code: string | null; target_amount: number }>>(cfg, `rooms?select=id,name,biome,invite_code,target_amount&id=${encodeURIComponent(inFilter)}&order=updated_at.desc`),
-        sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&room_id=${encodeURIComponent(inFilter)}`),
-        sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; splits: unknown; paid_by: string | null; created_at: string }>>(cfg, `expenses?select=id,room_id,title,total_amount,splits,paid_by,created_at&room_id=${encodeURIComponent(inFilter)}&order=created_at.desc`),
-        sbRest<Array<{ room_id: string; expense_id: string | null; user_id: string; amount: number; status: string }>>(cfg, `payments?select=room_id,expense_id,user_id,amount,status&room_id=${encodeURIComponent(inFilter)}`),
+        sbRest<Array<{ id: string; name: string; biome: string; invite_code: string | null; target_amount: number }>>(cfg, `rooms?select=id,name,biome,invite_code,target_amount&id=${encodeURIComponent(inFilter)}&order=updated_at.desc`, {prefer:"count=exact"}),
+        sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&room_id=${encodeURIComponent(inFilter)}`, {prefer:"count=exact"}),
+        sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; splits: unknown; revision:number; paid_by: string | null; expense_date: string | null; created_at: string }>>(cfg, `expenses?select=id,room_id,title,total_amount,splits,revision,paid_by,expense_date,created_at&room_id=${encodeURIComponent(inFilter)}&order=created_at.desc`, {prefer:"count=exact"}),
+        sbRest<Array<{ room_id: string; expense_id: string | null; user_id: string; amount: number; status: string }>>(cfg, `payments?select=room_id,expense_id,user_id,amount,status&room_id=${encodeURIComponent(inFilter)}`, {prefer:"count=exact"}),
       ]);
       if (!roomsRes.ok || !membersRes.ok || !expensesRes.ok || !paymentsRes.ok) throw new Error();
 
@@ -951,9 +928,10 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const roomPay = byRoom(paymentsRes.data ?? []);
 
       return json({
-        name: user.name,
+        name: user.name, userId:user.id,
         groups: (roomsRes.data ?? []).map((room) => {
           const entries = roomExp.get(room.id) ?? [];
+          const locked=new Set((roomPay.get(room.id)??[]).filter(p=>p.status!=="rejected").map(p=>p.expense_id));
           return {
             id: room.id,
             name: room.name,
@@ -962,8 +940,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
             targetAmount: Number(room.target_amount ?? 0),
             target_amount: Number(room.target_amount ?? 0),
             members: roomMem.get(room.id)?.length ?? 0,
-            balance: computeBalance(user.id, entries, roomPay.get(room.id) ?? []),
-            expenses: entries.map((item) => ({ id: item.id, title: item.title, amount: Number(item.total_amount), date: item.created_at, mine: item.paid_by === user.id })),
+            balance: balance(user.id, entries, roomPay.get(room.id) ?? []),
+            expenses: entries.map((item) => ({ id: item.id, title: item.title, amount: Number(item.total_amount), date: item.expense_date ?? item.created_at, mine: item.paid_by === user.id,edit:item.paid_by===user.id&&!locked.has(item.id)?{revision:item.revision,shares:item.splits}:undefined })),
           };
         }),
       });
@@ -983,25 +961,11 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         Math.abs(Math.round(goal * 100) / 100 - goal) > 1e-7) {
       return json({ error: "Enter a name, cover and valid peso goal." }, 400);
     }
-    const room = { id: "rm_" + crypto.randomUUID().replace(/-/g, ""), name: name.trim(), biome, target_amount: goal };
-    const failed = () => json({ error: "Couldn’t confirm the save. Check your groups before retrying." }, 503);
-    const saved = await sbRest(cfg, "rooms", { method: "POST", body: { ...room, created_by: user.id } });
-    if (!saved.ok) return failed();
-    const membership = { room_id: room.id, user_id: user.id };
-    const added = await sbRest(cfg, "room_members", { method: "POST", body: { ...membership, role: "owner" } });
-    if (!added.ok) {
-      const uid = encodeURIComponent(user.id);
-      const existing = await sbRest<unknown[]>(cfg, `room_members?select=id&room_id=eq.${room.id}&user_id=eq.${uid}`);
-      if (!existing.ok) return failed();
-      if (!existing.data?.length) {
-        const fallback = added.status === 400 && await sbRest(cfg, "room_members", { method: "POST", body: membership });
-        if (!fallback || !fallback.ok) {
-          await sbRest(cfg, `rooms?id=eq.${room.id}&created_by=eq.${uid}`, { method: "DELETE" });
-          return failed();
-        }
-      }
-    }
-    return json({ group: { ...room, members: 1, balance: 0, expenses: [] } }, 201);
+    const saved = await sbRest<CreatedGroup>(cfg, "rpc/create_group", {
+      method: "POST", body: groupParams(user.id,name,biome,goal)
+    });
+    if (!saved.data) return json({ error: "Check your groups before retrying." }, 503);
+    return json({ group: newGroup(saved.data) }, 201);
   }
 
   // POST /api/rooms
@@ -1025,56 +989,11 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const rawMode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "pool";
     const mode = rawMode === "splitter" ? "splitter" : "pool";
 
-    const roomIns = await sbRest<Array<{ id: string; name: string; biome: string; mode: string; invite_code: string | null; target_amount: number; current_amount: number }>>(
-      cfg,
-      "rooms?select=id,name,biome,mode,invite_code,target_amount,current_amount",
-      {
-        method: "POST",
-        prefer: "return=representation",
-        body: { name, biome, mode, target_amount: targetAmount, current_amount: 0, created_by: user.id },
-      }
-    );
-    const created = roomIns.ok ? roomIns.data?.[0] : null;
-    if (!created) return apiError(500, "ROOM_CREATE_FAILED", "Could not create the group.");
-
-    const memIns = await sbRest(cfg, "room_members", {
-      method: "POST",
-      body: { room_id: created.id, user_id: user.id, role: "owner" },
+    const saved = await sbRest<CreatedGroup>(cfg, "rpc/create_group", {
+      method:"POST", body:groupParams(user.id,name,biome,targetAmount,mode)
     });
-    if (!memIns.ok) {
-      const id = encodeURIComponent(created.id);
-      const uid = encodeURIComponent(user.id);
-      const existing = await sbRest<unknown[]>(cfg, `room_members?select=id&room_id=eq.${id}&user_id=eq.${uid}`);
-      if (!existing.ok) return apiError(503, "ROOM_CHECK_FAILED", "Refresh your groups before retrying.");
-      if (!existing.data?.length) {
-        const fallback = memIns.status === 400 && await sbRest(cfg, "room_members", {
-          method: "POST", body: { room_id: created.id, user_id: user.id },
-        });
-        if (!fallback || !fallback.ok) {
-          await sbRest(cfg, `rooms?id=eq.${id}&created_by=eq.${uid}`, { method: "DELETE" });
-          return apiError(500, "ROOM_MEMBER_CREATE_FAILED", "Could not register group ownership.");
-        }
-      }
-    }
-
-    return json(
-      {
-        success: true,
-        room: {
-          id: created.id,
-          name: created.name,
-          biome: created.biome,
-          mode: created.mode,
-          inviteCode: created.invite_code ?? null,
-          targetAmount: Number(created.target_amount ?? 0),
-          currentAmount: Number(created.current_amount ?? 0),
-          members: 1,
-          balance: 0,
-          expenses: [],
-        },
-      },
-      201
-    );
+    if (!saved.data) return apiError(503,"ROOM_CREATE_FAILED","Check your groups before retrying.");
+    return json({ success:true, room:newGroup(saved.data) },201);
   }
 
   // POST /api/rooms/join
@@ -1089,40 +1008,126 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       return apiError(400, "INVALID_INVITE_CODE", "Please enter a valid group invite code.");
     }
 
-    const roomRes = await sbRest<Array<{ id: string; name: string; biome: string; invite_code: string | null; target_amount: number }>>(
-      cfg,
-      `rooms?select=id,name,biome,invite_code,target_amount&invite_code=eq.${encodeURIComponent(rawCode)}&limit=1`
-    );
-    const found = roomRes.ok ? roomRes.data?.[0] : null;
-    if (!found) return apiError(404, "ROOM_NOT_FOUND", "No group found with that invite code.");
+    if (checkRate("join:"+user.id,12) !== null) return apiError(429,"RATE_LIMIT_EXCEEDED","Try again shortly.");
+    const joined = await sbRest(cfg,"rpc/join_group",{method:"POST",body:{p_user:user.id,p_code:rawCode}});
+    if (!joined.ok) return apiError(503,"JOIN_FAILED","Could not join the group. Try again.");
+    if (!joined.data) return apiError(404,"ROOM_NOT_FOUND","No group found with that invite code.");
+    return json(joined.data);
+  }
 
-    const existsRes = await sbRest<Array<{ id: string }>>(
-      cfg,
-      `room_members?select=id&room_id=eq.${encodeURIComponent(found.id)}&user_id=eq.${encodeURIComponent(user.id)}&limit=1`
-    );
-    const alreadyMember = Boolean(existsRes.ok && existsRes.data?.length);
-    if (!alreadyMember) {
-      const joinIns = await sbRest(cfg, "room_members", {
-        method: "POST",
-        body: { room_id: found.id, user_id: user.id, role: "member" },
-      });
-      if (!joinIns.ok) return apiError(500, "JOIN_FAILED", "Could not join the group.");
+  const finance = path.match(/^\/api\/rooms\/([^/]+)\/(payment-details|liquidation)$/);
+  if(finance && (method==="GET" || (finance[2]==="payment-details"&&method==="POST"))){
+    if(!cfg)return apiError(503,"DB_UNAVAILABLE","Database unavailable.");
+    const user=await authenticate(request,env,cfg);
+    if(!user)return apiError(401,"UNAUTHORIZED","Sign in again.");
+    const room=decodeURIComponent(finance[1]),details=finance[2]==="payment-details";
+    if(checkRate(finance[2]+":"+user.id,details?40:10,60000)!==null)return apiError(429,"RATE_LIMIT_EXCEEDED","Please wait and try again.");
+    const headers={"Cache-Control":"private, no-store"};
+    if(details){
+      if(method==="POST" && Number(request.headers.get("content-length"))>102400)return apiError(413,"TOO_LARGE","Upload a smaller image.");
+      const body=method==="POST"?await boundedJson(request):undefined;
+      if(method==="POST"&&body===undefined)return apiError(413,"TOO_LARGE","Upload a smaller image.");
+      const params=paymentParams(room,user.id,url.searchParams.get("member"),body);
+      if(!params)return apiError(400,"INVALID_DETAILS","Check the account and QR image.");
+      const result=await sbRest(cfg,"rpc/room_payment_details",{method:"POST",body:params});
+      if(!result.ok)return apiError(503,"DETAILS_UNAVAILABLE","Payment details unavailable.");
+      if(!result.data)return apiError(403,"FORBIDDEN","Access denied.");
+      return json(result.data,200,headers);
     }
+    const result=await sbRest<Ledger>(cfg,"rpc/liquidation",{method:"POST",body:{p_room:room,p_user:user.id}});
+    if(!result.ok)return apiError(503,"EXPORT_UNAVAILABLE","Could not load the ledger.");
+    if(!result.data)return apiError(403,"FORBIDDEN","Owner or treasurer access required.");
+    const report=liquidation(result.data);
+    if(report==="limit")return apiError(413,"EXPORT_LIMIT","Ledger exceeds report limits.");
+    if(!report)return apiError(409,"INVALID_LEDGER","Check the ledger before exporting.");
+    return json(report,200,headers);
+  }
 
-    return json({
-      success: true,
-      alreadyMember,
-      room: {
-        id: found.id,
-        name: found.name,
-        biome: found.biome,
-        inviteCode: found.invite_code ?? rawCode,
-        targetAmount: Number(found.target_amount ?? 0),
-      },
-    });
+  const ledger = path.match(/^\/api\/rooms\/([^/]+)\/export$/);
+  if (ledger && method==="GET") {
+    if (!cfg) return apiError(503,"DB_UNAVAILABLE","Database unavailable.");
+    const user = await authenticate(request,env,cfg);
+    if (!user) return apiError(401,"UNAUTHORIZED","Sign in again.");
+    if (checkRate("export:"+user.id,10,60000)!==null) return apiError(429,"RATE_LIMIT_EXCEEDED","Wait before exporting again.");
+    const result=await sbRest<unknown[]>(cfg,"rpc/ledger_export",{method:"POST",body:{p_room:decodeURIComponent(ledger[1]),p_user:user.id}});
+    if(!result.ok) return apiError(503,"EXPORT_UNAVAILABLE","Could not load the ledger.");
+    if(!result.data) return apiError(403,"FORBIDDEN","Owner or treasurer access required.");
+    if(result.data.length>2000) return apiError(413,"EXPORT_LIMIT","Export supports 2,000 bills.");
+    return json(result.data,200,{"Cache-Control":"private, no-store"});
+  }
+
+  const treasurer = path.match(/^\/api\/rooms\/([^/]+)\/treasurer$/);
+  if (treasurer && method==="POST") {
+    if (!cfg) return apiError(503,"DB_UNAVAILABLE","Database unavailable.");
+    const user = await authenticate(request,env,cfg);
+    if (!user) return apiError(401,"UNAUTHORIZED","Sign in again.");
+    const args = roleParams(decodeURIComponent(treasurer[1]),user.id,await request.json().catch(()=>null));
+    if (!args) return apiError(400,"INVALID_MEMBER","Check the member and role.");
+    const result = await sbRest<boolean>(cfg,"rpc/set_treasurer",{method:"POST",body:args});
+    if (!result.ok) return apiError(503,"UPDATE_FAILED","Reload to check this role.");
+    if (!result.data) return apiError(403,"FORBIDDEN","Only the owner can change member roles.");
+    return json({success:true});
+  }
+
+  const typing = path.match(/^\/api\/rooms\/([^/]+)\/typing$/);
+  if (typing && (method==="GET"||method==="POST")) {
+    if(!cfg)return apiError(503,"DB_UNAVAILABLE","Database unavailable.");
+    const user=await authenticate(request,env,cfg);
+    if(!user)return apiError(401,"UNAUTHORIZED","Sign in again.");
+    if(checkRate("typing:"+user.id,100,60000)!==null)return apiError(429,"RATE_LIMIT_EXCEEDED","Too many status updates.");
+    const body=method==="POST"?await request.json().catch(()=>null) as {active?:unknown}|null:null;
+    if(method==="POST"&&typeof body?.active!=="boolean")return apiError(400,"INVALID_TYPING","Invalid typing status.");
+    const result=await sbRest(cfg,"rpc/room_typing",{method:"POST",body:{p_room:decodeURIComponent(typing[1]),p_user:user.id,p_active:body?.active??null}});
+    if(!result.ok)return apiError(503,"UNAVAILABLE","Typing status unavailable.");
+    if(!result.data)return apiError(403,"FORBIDDEN_ROOM_ACCESS","Access denied.");
+    return json(result.data,200,{"Cache-Control":"private, no-store"});
+  }
+
+  const activity = path.match(/^\/api\/rooms\/([^/]+)\/activity$/);
+  if (activity && (method === "GET" || method === "POST")) {
+    if (!cfg) return apiError(503,"DB_UNAVAILABLE","Database unavailable.");
+    const user = await authenticate(request,env,cfg);
+    if (!user) return apiError(401,"UNAUTHORIZED","Sign in again.");
+    if (method === "GET" && checkRate("activity:"+user.id,90,60000) !== null)
+      return apiError(429,"RATE_LIMIT_EXCEEDED","Please wait before refreshing.");
+    if (method === "POST" && checkRate("chat:"+user.id,30,60000) !== null)
+      return apiError(429,"RATE_LIMIT_EXCEEDED","Please wait before posting again.");
+    const args = activityParams(decodeURIComponent(activity[1]),user.id,method === "POST" ? await request.json().catch(()=>null) : undefined);
+    if (!args) return apiError(400,"INVALID_ACTIVITY","Check the amount, selection or message.");
+    const result = await sbRest<Snapshot>(cfg,"rpc/room_stream",{method:"POST",body:args});
+    if (!result.ok) return apiError(503,"ACTIVITY_UNAVAILABLE","Could not load group activity.");
+    if (!result.data) return apiError(403,"FORBIDDEN_ROOM_ACCESS","Access denied.");
+    if(result.data.conflict) return apiError(409,"ACTIVITY_CONFLICT",result.data.conflict);
+    return json(roomSummary(result.data,user.id),200,{"Cache-Control":"private, no-store"});
   }
 
   // POST /api/expenses
+  const correction=path.match(/^\/api\/expenses\/([^/]+)\/correction$/);
+  if(correction&&method==="POST"){
+    if(!cfg)return apiError(503,"DB_UNAVAILABLE","Database unavailable.");
+    const user=await authenticate(request,env,cfg);
+    if(!user)return apiError(401,"UNAUTHORIZED","Sign in again.");
+    if(checkRate("correct:"+user.id,25,60000)!==null)return apiError(429,"RATE_LIMIT_EXCEEDED","Wait before editing again.");
+    const params=correctionParams(decodeURIComponent(correction[1]),user.id,await boundedJson(request));
+    if(!params)return apiError(400,"INVALID_CORRECTION","Check the date, total and split amounts.");
+    const result=await sbRest<{error?:string;success?:boolean}>(cfg,"rpc/correct_expense",{method:"POST",body:params});
+    if(!result.ok)return apiError(503,"CORRECTION_UNAVAILABLE","Could not save the correction.");
+    const failure=correctionFailure(result.data);
+    if(failure)return apiError(failure.status,failure.code,failure.message);
+    return json(result.data);
+  }
+
+  const proof=path.match(/^\/api\/payments\/([^/]+)\/proof$/);
+  if(proof&&method==="GET"){
+    if(!cfg)return apiError(503,"DB_UNAVAILABLE","Database unavailable.");
+    const user=await authenticate(request,env,cfg);
+    if(!user)return apiError(401,"UNAUTHORIZED","Sign in again.");
+    if(checkRate("proof:"+user.id,40,60000)!==null)return apiError(429,"RATE_LIMIT_EXCEEDED","Wait before requesting proof again.");
+    const result=await sbRest<string>(cfg,"rpc/read_payment_proof",{method:"POST",body:{p_payment:decodeURIComponent(proof[1]),p_user:user.id}});
+    if(!result.ok)return apiError(503,"PROOF_UNAVAILABLE","Could not load proof.");
+    if(!result.data)return apiError(404,"NO_PROOF","No accessible pending proof.");
+    return json({image:result.data});
+  }
   if (method === "POST" && path === "/api/expenses") {
     if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database is not configured.");
     const user = await authenticate(request, env, cfg);
@@ -1137,9 +1142,13 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) return apiError(400, "INVALID_AMOUNT", "Please enter a valid total > 0.");
     if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Forbidden.");
 
-    const memRes = await sbRest<Array<{ user_id: string }>>(cfg, `room_members?select=user_id&room_id=eq.${encodeURIComponent(roomId)}`);
+    const memRes = await sbRest<Array<{ user_id: string }>>(cfg, `room_members?select=user_id&room_id=eq.${encodeURIComponent(roomId)}`, {prefer:"count=exact"});
     const memberIds = (memRes.data ?? []).map((r) => r.user_id);
-    if (!memberIds.includes(user.id)) memberIds.push(user.id);
+    if (!memRes.ok) return apiError(503,"DB_UNAVAILABLE","Could not load all members.");
+    if (!memberIds.includes(user.id) || (body.paidBy !== undefined && body.paidBy !== user.id))
+      return apiError(403,"INVALID_PAYER","You can only record your own expenses.");
+    const split = splitExpense(memberIds,parsedTotal,body.splitMode,body.shares);
+    if (!split) return apiError(400,"INVALID_SPLIT","Check the members and split totals.");
     const roundedTotal = Math.round((parsedTotal + Number.EPSILON) * 100) / 100;
     const confirmedAt = new Date().toISOString();
 
@@ -1158,8 +1167,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
           expense_date: typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : null,
           title,
           total_amount: roundedTotal,
-          split_mode: "equal",
-          splits: buildEqualSplits(memberIds, roundedTotal),
+          split_mode: split.mode,
+          splits: split.splits,
         },
       }
     );
@@ -1181,7 +1190,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
     const pRes = await sbRest<Array<Record<string, unknown>>>(
       cfg,
-      `payments?select=id,room_id,expense_id,user_id,amount,reference_number,payment_method,payer_name,recipient_name,transaction_date,transaction_time,status,verified_by,verified_at,rejection_reason,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`
+      `payments?select=id,has_proof,room_id,expense_id,user_id,amount,reference_number,payment_method,payer_name,recipient_name,transaction_date,transaction_time,status,verified_by,verified_at,rejection_reason,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`
     );
     const rows = pRes.ok && pRes.data ? pRes.data : [];
     const uids = Array.from(new Set(rows.flatMap((r) => [r.user_id, r.verified_by]).filter((v): v is string => typeof v === "string")));
@@ -1194,12 +1203,12 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const label = (s: string) => (s === "verified" ? "Approved" : s === "rejected" ? "Rejected" : "Pending Review");
     return json({
       success: true,
-      payments: rows.map((r) => ({
+      payments: rows.map((r) => paymentView({hasProof:!!r.has_proof,
         id: String(r.id),
         roomId: String(r.room_id),
         expenseId: r.expense_id ? String(r.expense_id) : null,
         userId: r.user_id ? String(r.user_id) : null,
-        submittedByName: (typeof r.user_id === "string" && names.get(r.user_id)) || String(r.payer_name || "Member"),
+        submittedByName: (typeof r.user_id === "string" && names.get(r.user_id)) || "Member",
         amount: Number(r.amount),
         referenceNumber: (r.reference_number as string) ?? null,
         paymentMethod: (r.payment_method as string) ?? null,
@@ -1214,7 +1223,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         verifiedAt: (r.verified_at as string) ?? null,
         rejectionReason: (r.rejection_reason as string) ?? null,
         createdAt: String(r.created_at),
-      })),
+      },user.id,access.role)),
       permissions: {
         currentUserId: user.id,
         role: access.role ?? "member",
@@ -1227,7 +1236,12 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
     const user = await authenticate(request, env, cfg);
     if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    if(checkRate("proof:"+user.id,40,60000)!==null)return apiError(429,"RATE_LIMIT_EXCEEDED","Wait before submitting again.");
+    const body=await boundedJson(request);
+    if(body===undefined)return apiError(413,"TOO_LARGE","Upload a smaller image.");
+    if(!body)return apiError(400,"INVALID_PAYMENT","Check payment details.");
+    const metadata=proofMetadata(body.proofImage);
+    if(!metadata)return apiError(400,"INVALID_PROOF","Use a smaller payment screenshot.");
     const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
     const amt = typeof body.amount === "number" ? body.amount : Number(body.amount);
     if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
@@ -1240,10 +1254,10 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       return apiError(400, "INVALID_SHARE", "Select an expense and enter an amount within your outstanding share.");
     }
     const ref = typeof body.referenceNumber === "string" && body.referenceNumber.trim() ? body.referenceNumber.trim().slice(0, 120) : null;
-    const proofHash = typeof body.proofHash === "string" && body.proofHash.trim() ? body.proofHash.trim().slice(0, 64) : null;
+    const proofHash=proofFingerprint(metadata.privateImage);
     let possibleDuplicate = false;
     if (ref) {
-      const d = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&room_id=eq.${encodeURIComponent(roomId)}&reference_number=ilike.${encodeURIComponent(ref)}&limit=1`);
+      const d = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&room_id=eq.${encodeURIComponent(roomId)}&user_id=eq.${encodeURIComponent(user.id)}&reference_number=eq.${encodeURIComponent(ref)}&limit=1`);
       if (d.ok && d.data?.length) possibleDuplicate = true;
     }
 
@@ -1262,11 +1276,12 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         transaction_date: typeof body.transactionDate === "string" ? body.transactionDate.trim() : null,
         transaction_time: typeof body.transactionTime === "string" ? body.transactionTime.trim() : null,
         proof_hash: proofHash,
-        extracted_metadata: body.extractedMetadata && typeof body.extractedMetadata === "object" ? body.extractedMetadata : {},
+        has_proof:!!metadata.privateImage,extracted_metadata: metadata,
         status: "pending",
       },
     });
     const created = ins.ok ? ins.data?.[0] : null;
+    if(ins.status===409)return apiError(409,"DUPLICATE_PROOF","This proof is already pending for this bill.");
     if (!created) return apiError(500, "PAYMENT_CREATE_FAILED", "Could not submit repayment.");
     return json({ success: true, possibleDuplicate, payment: { id: created.id, roomId, amount: rounded, status: "pending", statusLabel: "Pending Review" } }, 201);
   }
@@ -1295,16 +1310,17 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (existing.user_id === user.id) return apiError(403, "FORBIDDEN_SELF_APPROVAL", "You cannot approve or reject your own repayment.");
     if (existing.status !== "pending") return apiError(409, "ALREADY_REVIEWED", "This repayment has already been reviewed.");
 
-    const nextStatus = body.decision === "approve" ? "verified" : "rejected";
-    if (nextStatus === "verified" && !await canRepay(cfg, existing.room_id, existing.expense_id, existing.user_id, existing.amount)) {
-      return apiError(409, "INVALID_SHARE", "Cannot confirm the outstanding share for this repayment.");
+    const params = reviewParams(paymentId, user.id, body.decision, reason);
+    try {
+      const reviewed = await sbRest<ReviewResult>(
+        cfg, "rpc/review_repayment", { method: "POST", body: params }
+      );
+      const { id, status } = reviewedPayment(reviewed.data, params);
+      return json({ success: true, payment: { id, status, statusLabel: status === "verified" ? "Approved" : "Rejected" } });
+    } catch (err) {
+      const failure = err instanceof ReviewError ? err : new ReviewError();
+      return apiError(failure.status, failure.code, failure.message);
     }
-    const reviewed = await sbRest<unknown[]>(cfg, `payments?select=id&id=eq.${encodeURIComponent(paymentId)}&status=eq.pending`, {
-      method: "PATCH", prefer: "return=representation",
-      body: { status: nextStatus, verified_by: user.id, verified_at: new Date().toISOString(), rejection_reason: body.decision === "reject" ? reason : null },
-    });
-    if (reviewed.data?.length !== 1) return apiError(409, "REVIEW_FAILED", "Reload repayments to check the current status.");
-    return json({ success: true, payment: { id: paymentId, status: nextStatus, statusLabel: nextStatus === "verified" ? "Approved" : "Rejected" } });
   }
 
   // AI endpoints
@@ -1316,7 +1332,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (ra !== null) return json({ success: false, error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many AI requests.", canRetry: true, canUseManualEntry: true } }, 429, { "Retry-After": String(ra) });
 
     let form: FormData;
-    try { form = await request.formData(); } catch { return apiError(400, "UPLOAD_FAILED", "Invalid multipart upload.", { canRetry: true, canUseManualEntry: true }); }
+    const receiptBytes=await boundedBytes(request,MAX_IMAGE_BYTES+65536);
+    if(receiptBytes===undefined)return apiError(413,"TOO_LARGE","Upload a smaller receipt.",{canRetry:true,canUseManualEntry:true});
+    try { form = await new Response(receiptBytes?new Uint8Array(receiptBytes):null,{headers:{"Content-Type":request.headers.get("content-type")??""}}).formData(); } catch { return apiError(400, "UPLOAD_FAILED", "Invalid multipart upload.", { canRetry: true, canUseManualEntry: true }); }
     const roomId = String(form.get("roomId") || url.searchParams.get("roomId") || "").trim();
     if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.", { canRetry: true, canUseManualEntry: true });
     if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.", { canRetry: false, canUseManualEntry: false });
@@ -1373,8 +1391,11 @@ Return JSON with intent (expense/payment/debt/unknown), payerName (use "${user.n
     if (!cfg) return apiError(503, "ROOM_CHECK_UNAVAILABLE", "Database unavailable.", { canRetry: true, canUseManualEntry: true });
     const user = await authenticate(request, env, cfg);
     if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    if(checkRate("scan-proof:"+user.id,10,60000)!==null)return apiError(429,"RATE_LIMIT_EXCEEDED","Wait before scanning again.");
     let form: FormData;
-    try { form = await request.formData(); } catch { return apiError(400, "UPLOAD_FAILED", "Invalid upload."); }
+    const bytes=await boundedBytes(request,MAX_IMAGE_BYTES+65536);
+    if(bytes===undefined)return apiError(413,"TOO_LARGE","Upload a smaller screenshot.");
+    try { form = await new Response(bytes?new Uint8Array(bytes):null,{headers:{"Content-Type":request.headers.get("content-type")??""}}).formData(); } catch { return apiError(400, "UPLOAD_FAILED", "Invalid upload."); }
     const roomId = String(form.get("roomId") || url.searchParams.get("roomId") || "").trim();
     if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
     if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
@@ -1387,10 +1408,10 @@ Return JSON with intent (expense/payment/debt/unknown), payerName (use "${user.n
     const proofHash = sha256Hex(buffer.toString("base64"));
 
     try {
-      const { text, model } = await callGemini(env, [{ text: PROOF_PROMPT }, { inlineData: { mimeType: mime, data: buffer.toString("base64") } }], { schema: PROOF_SCHEMA, jsonMode: true });
+      const { text, model } = await callGemini(env, [{ text: PAYMENT_PROOF_PROMPT }, { inlineData: { mimeType: mime, data: buffer.toString("base64") } }], { schema: PROOF_SCHEMA, jsonMode: true });
       const data = validatePaymentProofResponse(parseJsonSafe(text), proofHash);
       if (data.referenceNumber) {
-        const dup = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&room_id=eq.${encodeURIComponent(roomId)}&reference_number=ilike.${encodeURIComponent(data.referenceNumber)}&limit=1`);
+        const dup = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&room_id=eq.${encodeURIComponent(roomId)}&user_id=eq.${encodeURIComponent(user.id)}&reference_number=eq.${encodeURIComponent(data.referenceNumber)}&limit=1`);
         if (dup.ok && dup.data?.length) {
           data.possibleDuplicate = true;
           data.warnings.push("A payment with this reference number already exists in this group.");

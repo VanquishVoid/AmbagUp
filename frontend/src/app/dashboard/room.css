@@ -95,3 +95,45 @@
   .roomReceipt { animation:tearIn .4s ease-out }
   @keyframes tearIn { from { opacity:0; transform:translateY(-12px) rotate(-1.5deg) } }
 }
+.inviteTools { border-top:1px solid var(--line); padding:8px 0; text-align:center }
+.inviteTools summary { padding:13px 0; cursor:pointer; text-align:left; font-weight:700 }
+.inviteTools input,.liveChat input { width:100%; min-width:0; padding:12px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:12px; font-size:16px }
+.dash details.inviteTools svg { width:216px; height:auto; max-width:100%; display:block; margin:8px auto }
+.liveChat { padding:18px 0; max-width:760px; margin:auto }
+.liveChat [role=log] { max-height:40vh; overflow:auto; overflow-wrap:anywhere; padding:8px 0 }
+.liveChat p { border-top:1px solid var(--line); padding:12px 2px; line-height:1.5 }
+.liveChat form { display:flex; gap:8px }
+.liveChat button:disabled { opacity:.6 }
+.roomMembers { flex-wrap:wrap; overflow-wrap:anywhere }
+
+.groupActions { border-block:1px solid var(--line); padding:16px 0; overflow-wrap:anywhere; max-width:760px; margin:0 auto 16px }
+.groupActions progress { display:block; width:100%; margin:8px 0; accent-color:var(--ink) }
+.groupActions summary { padding:13px 0; cursor:pointer; font-weight:700 }
+.groupActions form,.groupActions .ballot { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0 }
+.groupActions input,.groupActions select { flex:1; min-width:min(190px,100%); max-width:100%; border-radius:12px; background:var(--bg); color:var(--ink); border:1px solid var(--line); font-size:16px; padding:10px }
+.dash .groupActions button { background:var(--ink); color:var(--bg); min-height:44px; border-radius:24px; padding:10px 16px; margin:0 }
+.dash .groupActions button[aria-pressed=true] { background:var(--lime); color:#111 }
+.groupActions button:disabled { opacity:.55 }
+.groupActions small { display:block; margin-top:8px }
+
+.chatBill,.settlement { padding:18px; margin:14px auto; max-width:760px; border:1px solid var(--line); border-radius:16px; overflow-wrap:anywhere }
+.dash .settlement .transfer strong,.dash .chatBill strong { font:inherit; font-weight:700; text-transform:none; margin:0; font-variant-numeric:tabular-nums }
+.dash .settlement .transfer strong { white-space:nowrap }
+.settlement details { margin-bottom:12px }
+.dash .chatBill strong,.liveChat [role=status]{display:block;margin:8px 0}
+.chatBill summary,.settlement summary { padding:12px 0;cursor:pointer;font-weight:700 }
+.dash .chatBill button,.dash .reactions button { border-radius:22px; padding:9px 14px; background:var(--bg); color:var(--ink); border:1px solid var(--line); min-height:44px; margin:0 }
+.reactions,.transfer { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px }
+.dash .reactions button[aria-pressed=true],.dash .chatBill button { color:#131610; background:var(--lime) }
+.transfer { justify-content:space-between; margin:12px 0 0; padding-top:12px; border-top:1px solid var(--line) }
+.dash section.settlement { display:block; min-height:0; height:auto; width:100% }
+.settlement h3 { margin:0 0 10px }
+
+.payDetails fieldset { display:grid; gap:12px; width:100%; min-width:0 }
+.dash .payDetails label { border:0; border-radius:0; padding:0; display:grid; gap:4px; height:auto; min-width:0; font-size:14px }
+.payDetails .payEntry { padding:12px 0; border-bottom:1px solid var(--line) }
+.payDetails img { display:block; margin:8px 0; max-width:100% }
+.payDetails input,.payDetails select { width:100% }
+.payDetails summary {cursor:pointer}
+
+.dash .roomLine .correctBill { margin:6px 0 0; min-height:38px; font-size:13px; padding:7px 14px }

@@ -467,7 +467,7 @@ Extraction rules:
 // 2. PAYMENT PROOF EXTRACTION
 // ---------------------------------------------------------------------------
 
-const PAYMENT_PROOF_PROMPT = `You are a payment proof / transaction screenshot extraction engine for AmbagUp.
+export const PAYMENT_PROOF_PROMPT = `You are a payment proof / transaction screenshot extraction engine for AmbagUp.
 Analyze the uploaded payment screenshot (e.g. GCash, Maya, BPI, BDO, UnionBank, GoTyme, SeaBank, bank transfer, or receipt) and extract ONLY what is clearly visible.
 
 Strict rules:
@@ -661,6 +661,7 @@ export function validatePaymentProofResponse(
 }
 
 export async function extractPaymentProofWithGemini(params: {
+  userId:string;
   roomId: string;
   imageBuffer: Buffer;
   mimeType: SupportedReceiptMimeType;
@@ -690,7 +691,8 @@ export async function extractPaymentProofWithGemini(params: {
   const now = Date.now();
   const cutoff = now - CHAT_DUP_WINDOW_MS;
   const refNorm = data.referenceNumber ? data.referenceNumber.toLowerCase() : null;
-  const cached = (recentProofFingerprintsByRoom.get(params.roomId) ?? []).filter(
+  const key=JSON.stringify([params.roomId,params.userId]);
+  const cached = (recentProofFingerprintsByRoom.get(key) ?? []).filter(
     (e) => e.at > cutoff
   );
 
@@ -709,7 +711,7 @@ export async function extractPaymentProofWithGemini(params: {
   }
 
   cached.push({ hash: params.proofHash, ref: refNorm, at: now });
-  recentProofFingerprintsByRoom.set(params.roomId, cached.slice(-100));
+  recentProofFingerprintsByRoom.set(key, cached.slice(-100));
 
   if (!data.possibleDuplicate && supabaseAdmin) {
     const checks = [];
@@ -717,7 +719,7 @@ export async function extractPaymentProofWithGemini(params: {
       supabaseAdmin
         .from("payments")
         .select("id, reference_number, status")
-        .eq("room_id", params.roomId)
+        .eq("room_id", params.roomId).eq("user_id",params.userId)
         .eq("proof_hash", params.proofHash)
         .limit(1)
     );
@@ -726,8 +728,8 @@ export async function extractPaymentProofWithGemini(params: {
         supabaseAdmin
           .from("payments")
           .select("id, reference_number, status")
-          .eq("room_id", params.roomId)
-          .ilike("reference_number", data.referenceNumber)
+          .eq("room_id", params.roomId).eq("user_id",params.userId)
+          .eq("reference_number", data.referenceNumber)
           .limit(1)
       );
     }

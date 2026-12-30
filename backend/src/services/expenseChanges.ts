@@ -55,8 +55,8 @@ export function correctionFailure(data: { error?: string } | null) {
   return null;
 }
 
-export function paymentView<T extends { userId: string | null }>(payment: T, user: string, role?: string) {
-  if (payment.userId === user || role === "owner" || role === "treasurer") return payment;
+export function paymentView<T extends { userId: string | null; recipientUserId?: string | null }>(payment: T, user: string, role?: string) {
+  if (payment.userId === user || payment.recipientUserId === user || role === "owner" || role === "treasurer") return payment;
   return {
     ...payment,
     hasProof: false,

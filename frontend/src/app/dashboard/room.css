@@ -4,7 +4,7 @@
 }
 .ledgerRoom .roomBar {
   display:flex; align-items:center; justify-content:space-between; gap:12px;
-  background:#10110e; color:white; padding:17px max(5%,calc((100% - 1100px)/2));
+  background:var(--nav-bg, #10110e); color:#F5F5EF; padding:17px max(5%,calc((100% - 1100px)/2));
 }
 .dash .roomBar button { margin:0; background:transparent; color:white; border-radius:24px; font-size:15px }
 .dash .roomBar button:hover { background:#ffffff22 }

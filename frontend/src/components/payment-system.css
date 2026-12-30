@@ -1,0 +1,766 @@
+/* AmbagUp Payment Center & P2P GCash QR — scoped to override dashboard.css globals cleanly */
+
+/* Neutralize dashboard.css giant Anton display font on <strong> inside Payment panels */
+.dash dialog .gai-panel strong,
+.dash .gai-panel strong {
+  font-family: DM, sans-serif;
+  font-size: inherit;
+  font-weight: 800;
+  line-height: 1.35;
+  text-transform: none;
+  letter-spacing: -0.015em;
+  display: inline;
+  margin-top: 0;
+}
+
+.dash dialog .gai-panel .gai-payment-top strong {
+  font-size: 16px;
+  font-weight: 900;
+}
+
+.dash dialog .gai-panel .rscan-btn-primary {
+  margin: 0;
+  padding: 10px 16px !important;
+  font-size: 13px;
+}
+
+.dash dialog .gai-panel .rscan-btn-secondary {
+  margin: 0;
+  background: transparent;
+  color: var(--ink);
+  padding: 8px 13px !important;
+  font-size: 12.5px;
+}
+
+.dash dialog .gai-panel .rscan-btn-secondary:hover:not(:disabled) {
+  border-color: var(--ink) !important;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.dash dialog .gai-panel .p2p-qr-banner-actions .rscan-btn-secondary {
+  width: 34px;
+  height: 34px;
+  padding: 0 !important;
+}
+
+/* Neutralize dashboard.css pill-search label/input styles inside Payment forms */
+.dash dialog .gai-panel label.rscan-field,
+.dash .gai-panel label.rscan-field {
+  height: auto;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.dash dialog .gai-panel label.rscan-field > span,
+.dash .gai-panel label.rscan-field > span {
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--muted);
+}
+
+.dash dialog .gai-panel label.rscan-field input,
+.dash .gai-panel label.rscan-field input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--bg));
+  color: var(--ink);
+  font: 600 14px/1.3 DM, sans-serif;
+}
+
+.dash dialog .gai-panel label.rscan-field input:focus,
+.dash .gai-panel label.rscan-field input:focus {
+  border-color: var(--ink);
+}
+
+.dash dialog .gai-panel .rscan-alert {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 14px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.dash dialog .gai-panel .rscan-alert.error {
+  background: rgba(220, 38, 38, 0.1);
+  border: 1px solid rgba(220, 38, 38, 0.3);
+  color: #b91c1c;
+}
+
+.dash.night dialog .gai-panel .rscan-alert.error {
+  color: #fca5a5;
+}
+
+.dash dialog .gai-panel .rscan-alert.ok {
+  background: rgba(22, 163, 74, 0.12);
+  border: 1px solid rgba(22, 163, 74, 0.3);
+  color: #15803d;
+}
+
+.dash.night dialog .gai-panel .rscan-alert.ok {
+  color: #86efac;
+}
+
+.dash dialog .gai-panel .rscan-alert.warn {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #b45309;
+}
+
+.dash.night dialog .gai-panel .rscan-alert.warn {
+  color: #fcd34d;
+}
+
+@media (max-width: 560px) {
+  .dash dialog .gai-panel .rscan-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Sub-navigation tabs (Pay Now | History | Verify) */
+.dash dialog .pay-subtabs,
+.dash .pay-subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.dash dialog .pay-subtabs button,
+.dash .pay-subtabs button {
+  margin: 0;
+  justify-content: center;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 750;
+  background: transparent;
+  color: var(--muted);
+  gap: 6px;
+}
+
+.dash dialog .pay-subtabs button:hover,
+.dash .pay-subtabs button:hover {
+  color: var(--ink);
+}
+
+.dash dialog .pay-subtabs button[aria-selected="true"],
+.dash .pay-subtabs button[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+/* Payment Method Selection Grid */
+.dash .pay-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 560px) {
+  .dash .pay-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dash dialog .pay-method-card,
+.dash .pay-method-card {
+  margin: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.14s ease;
+}
+
+.dash dialog .pay-method-card:hover,
+.dash .pay-method-card:hover {
+  border-color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+
+.dash dialog .pay-method-card[aria-pressed="true"],
+.dash .pay-method-card[aria-pressed="true"] {
+  border-color: #10110e;
+  background: color-mix(in srgb, var(--lime) 24%, transparent);
+  box-shadow: 0 0 0 1px #10110e;
+}
+
+.dash.night dialog .pay-method-card[aria-pressed="true"],
+.dash.night .pay-method-card[aria-pressed="true"] {
+  border-color: var(--lime);
+  box-shadow: 0 0 0 1px var(--lime);
+}
+
+.pay-method-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pay-logo-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 850;
+}
+
+.pay-logo-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-weight: 900;
+  font-size: 12px;
+}
+
+.pay-method-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.pay-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pay-mode-pill.sandbox {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.dash.night .pay-mode-pill.sandbox {
+  color: #fcd34d;
+}
+
+.pay-mode-pill.live {
+  background: var(--ink);
+  color: var(--lime);
+  border-color: var(--ink);
+}
+
+.pay-section-label {
+  font: 700 11px/1.2 monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 4px 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pay-instructions-box {
+  padding: 13px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.dash dialog .pay-instructions-box strong,
+.dash .pay-instructions-box strong {
+  font-size: 13.5px;
+  font-weight: 850;
+  display: inline;
+}
+
+.pay-instructions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pay-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--lime) 20%, transparent);
+}
+
+.pay-summary-strip small {
+  margin: 0 0 2px;
+}
+
+.pay-summary-amt {
+  font-size: 21px;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+}
+
+/* Status pills for lifecycle & obligation states */
+.pay-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex: none;
+}
+
+.pay-status-pill.paid,
+.pay-status-pill.verified,
+.pay-status-pill.settled {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+  border: 1px solid rgba(22, 163, 74, 0.3);
+}
+
+.dash.night .pay-status-pill.paid,
+.dash.night .pay-status-pill.verified,
+.dash.night .pay-status-pill.settled {
+  color: #86efac;
+}
+
+.pay-status-pill.pending,
+.pay-status-pill.pending_verification,
+.pay-status-pill.processing {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.34);
+}
+
+.dash.night .pay-status-pill.pending,
+.dash.night .pay-status-pill.pending_verification,
+.dash.night .pay-status-pill.processing {
+  color: #fcd34d;
+}
+
+.pay-status-pill.failed,
+.pay-status-pill.rejected,
+.pay-status-pill.unpaid {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+  border: 1px solid rgba(220, 38, 38, 0.3);
+}
+
+.dash.night .pay-status-pill.failed,
+.dash.night .pay-status-pill.rejected,
+.dash.night .pay-status-pill.unpaid {
+  color: #fca5a5;
+}
+
+.pay-status-pill.partial {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  border: 1px solid rgba(37, 99, 235, 0.3);
+}
+
+.dash.night .pay-status-pill.partial {
+  color: #93c5fd;
+}
+
+.pay-status-pill.expired,
+.pay-status-pill.cancelled,
+.pay-status-pill.refunded {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.pay-proof-thumb {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pay-proof-thumb img {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.pay-proof-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(16, 17, 14, 0.8);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.pay-proof-lightbox img {
+  max-width: min(92vw, 560px);
+  max-height: 82svh;
+  border-radius: 16px;
+  background: #ffffff;
+  padding: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+}
+
+.pay-history-timeline {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dash dialog .pay-select,
+.dash .pay-select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--bg));
+  color: var(--ink);
+  font: 600 14px/1.3 DM, sans-serif;
+}
+
+/* ============================================================
+   P2P GCash QR Repayment UI
+   ============================================================ */
+
+.p2p-qr-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, #007dfe 35%, var(--line));
+  background: color-mix(in srgb, #007dfe 7%, transparent);
+  font-size: 12.5px;
+}
+
+.p2p-qr-banner-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 240px;
+  line-height: 1.4;
+}
+
+.dash dialog .p2p-qr-banner-copy strong,
+.dash .p2p-qr-banner-copy strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 850;
+  margin-bottom: 2px;
+  color: var(--ink);
+}
+
+.p2p-qr-banner-copy span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.p2p-qr-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.dash dialog .p2p-mode-switch,
+.dash .p2p-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.dash dialog .p2p-mode-switch button,
+.dash .p2p-mode-switch button {
+  margin: 0;
+  justify-content: center;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 750;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  cursor: pointer;
+  gap: 7px;
+}
+
+.dash dialog .p2p-mode-switch button:hover,
+.dash .p2p-mode-switch button:hover {
+  color: var(--ink);
+}
+
+.dash dialog .p2p-mode-switch button[aria-pressed="true"],
+.dash .p2p-mode-switch button[aria-pressed="true"] {
+  background: var(--lime);
+  color: #10110e;
+  border-color: color-mix(in srgb, #10110e 16%, transparent);
+}
+
+.p2p-obligations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dash dialog .p2p-obligation-card,
+.dash .p2p-obligation-card {
+  width: 100%;
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.dash dialog .p2p-obligation-card:hover,
+.dash .p2p-obligation-card:hover {
+  border-color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+
+.dash dialog .p2p-obligation-card[aria-pressed="true"],
+.dash .p2p-obligation-card[aria-pressed="true"] {
+  border-color: #10110e;
+  background: color-mix(in srgb, var(--lime) 20%, transparent);
+  box-shadow: 0 0 0 1px #10110e;
+}
+
+.dash.night dialog .p2p-obligation-card[aria-pressed="true"],
+.dash.night .p2p-obligation-card[aria-pressed="true"] {
+  border-color: var(--lime);
+  box-shadow: 0 0 0 1px var(--lime);
+}
+
+.p2p-obligation-top {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.p2p-obligation-title {
+  font-size: 14.5px;
+  font-weight: 850;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.p2p-obligation-recipient {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+.dash dialog .p2p-obligation-recipient strong,
+.dash .p2p-obligation-recipient strong {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.p2p-obligation-stats {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+@media (max-width: 520px) {
+  .p2p-obligation-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.p2p-obligation-stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.p2p-obligation-stats span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.dash dialog .p2p-obligation-stats strong,
+.dash .p2p-obligation-stats strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 850;
+  color: var(--ink);
+}
+
+.p2p-recipient-qr-box {
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1.5px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.p2p-recipient-qr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash dialog .p2p-recipient-qr-head strong,
+.dash .p2p-recipient-qr-head strong {
+  font-size: 14px;
+  font-weight: 850;
+  color: var(--ink);
+}
+
+.p2p-recipient-qr-body {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.p2p-qr-frame {
+  width: 172px;
+  height: 172px;
+  padding: 8px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1.5px solid var(--line);
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: zoom-in;
+}
+
+.p2p-qr-frame img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.p2p-qr-missing {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  font-size: 12.5px;
+  color: var(--muted);
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  line-height: 1.45;
+}
+
+.dash dialog .p2p-qr-missing strong,
+.dash .p2p-qr-missing strong {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.p2p-recipient-details {
+  flex: 1 1 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.p2p-quick-amounts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash dialog .p2p-quick-chip,
+.dash .p2p-quick-chip {
+  margin: 0;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.dash dialog .p2p-quick-chip:hover,
+.dash .p2p-quick-chip:hover {
+  border-color: var(--ink);
+  background: color-mix(in srgb, var(--lime) 30%, transparent);
+}

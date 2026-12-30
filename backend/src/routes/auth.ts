@@ -9,6 +9,8 @@ import {
   UserRecord,
   userRepository,
   validateAvatarUrl,
+  validateGcashNumber,
+  validateGcashQrUrl,
 } from "../repositories/userRepository";
 import { EmailDeliveryError } from "../services/emailService";
 import {
@@ -57,13 +59,21 @@ function handle(action: (req: Request, res: Response) => Promise<void>) {
 }
 
 function toSafeUser(user: UserRecord) {
+  const normalizedPrivacy = normalizePrivacySettings(user.privacySettings);
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     avatarColor: user.avatarColor,
     avatarUrl: user.avatarUrl ?? null,
-    privacySettings: normalizePrivacySettings(user.privacySettings),
+    privacySettings: normalizedPrivacy,
+    themePreference: normalizedPrivacy.themePreference ?? "system",
+    gcashQr: {
+      qrUrl: user.gcashQrUrl ?? null,
+      accountName: user.gcashAccountName ?? null,
+      number: user.gcashNumber ?? null,
+      updatedAt: user.gcashQrUpdatedAt ?? null,
+    },
     hasPassword: Boolean(user.passwordHash),
     provider: user.provider,
     createdAt: user.createdAt,
@@ -374,7 +384,16 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       return;
     }
 
-    const { name, avatarColor, avatarUrl, privacySettings } = req.body ?? {};
+    const {
+      name,
+      avatarColor,
+      avatarUrl,
+      privacySettings,
+      themePreference,
+      gcashQrUrl,
+      gcashAccountName,
+      gcashNumber,
+    } = req.body ?? {};
     const cleanName = typeof name === "string" ? name.trim().slice(0, 40) : undefined;
     const cleanColor = typeof avatarColor === "string" ? avatarColor.trim() : undefined;
 
@@ -396,6 +415,33 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       }
       validatedAvatar = check.value;
     }
+
+    let validatedGcashQr: string | null | undefined = undefined;
+    if (gcashQrUrl !== undefined) {
+      const check = validateGcashQrUrl(gcashQrUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      validatedGcashQr = check.value;
+    }
+
+    let validatedGcashNumber: string | null | undefined = undefined;
+    if (gcashNumber !== undefined) {
+      const check = validateGcashNumber(gcashNumber);
+      if (!check.valid) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      validatedGcashNumber = check.value;
+    }
+
+    const validatedGcashAccName =
+      gcashAccountName === null
+        ? null
+        : typeof gcashAccountName === "string"
+          ? gcashAccountName.trim().slice(0, 80) || null
+          : undefined;
 
     let validatedPrivacy: Partial<PrivacySettings> | undefined = undefined;
     if (privacySettings !== undefined) {
@@ -419,6 +465,20 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
         ...(typeof p.hideEmail === "boolean" ? { hideEmail: p.hideEmail } : {}),
         ...(typeof p.showAvatar === "boolean" ? { showAvatar: p.showAvatar } : {}),
         ...(typeof p.showActivityStats === "boolean" ? { showActivityStats: p.showActivityStats } : {}),
+        ...(p.themePreference === "light" || p.themePreference === "dark" || p.themePreference === "system"
+          ? { themePreference: p.themePreference }
+          : {}),
+      };
+    }
+
+    if (themePreference !== undefined) {
+      if (themePreference !== "light" && themePreference !== "dark" && themePreference !== "system") {
+        res.status(400).json({ error: "Invalid theme preference. Choose light, dark, or system." });
+        return;
+      }
+      validatedPrivacy = {
+        ...(validatedPrivacy ?? {}),
+        themePreference,
       };
     }
 
@@ -427,6 +487,9 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       ...(cleanColor !== undefined ? { avatarColor: cleanColor } : {}),
       ...(validatedAvatar !== undefined ? { avatarUrl: validatedAvatar } : {}),
       ...(validatedPrivacy !== undefined ? { privacySettings: validatedPrivacy } : {}),
+      ...(validatedGcashQr !== undefined ? { gcashQrUrl: validatedGcashQr } : {}),
+      ...(validatedGcashAccName !== undefined ? { gcashAccountName: validatedGcashAccName } : {}),
+      ...(validatedGcashNumber !== undefined ? { gcashNumber: validatedGcashNumber } : {}),
     });
 
     if (!updated) {

@@ -6,11 +6,22 @@
   padding: 0;
   border-radius: 26px;
   border: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--surface, var(--bg));
   color: var(--ink);
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.28);
   overflow: hidden;
   transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.dash .ps-dialog strong {
+  font-family: DM, sans-serif;
+  font-size: inherit;
+  font-weight: 800;
+  line-height: 1.35;
+  text-transform: none;
+  letter-spacing: -0.015em;
+  display: inline;
+  margin-top: 0;
 }
 
 .dash .ps-dialog::backdrop {
@@ -234,11 +245,47 @@
 /* Section Switcher Tabs */
 .dash .ps-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 4px;
   border-radius: 14px;
   background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.dash .ps-qr-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--ink) 2%, transparent);
+}
+
+.dash .ps-qr-preview img {
+  width: 196px;
+  height: 196px;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 8px;
+  border: 1px solid var(--line);
+}
+
+.dash .ps-qr-empty {
+  width: 140px;
+  height: 140px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .dash .ps-tab {
@@ -274,9 +321,60 @@
   padding: 15px 16px;
   border-radius: 16px;
   border: 1px solid var(--line);
+  background: var(--surface-2, transparent);
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* 3-Mode Appearance Selector (Light / Dark / System) */
+.dash .ps-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dash .ps-theme-option {
+  margin: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 14px 10px;
+  min-height: 86px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--surface, transparent);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.dash .ps-theme-option:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.dash .ps-theme-option[aria-checked="true"] {
+  border-color: #10110e;
+  background: color-mix(in srgb, var(--lime) 18%, var(--surface, transparent));
+  color: var(--ink);
+}
+
+.dash.night .ps-theme-option[aria-checked="true"],
+html[data-theme="dark"] .dash .ps-theme-option[aria-checked="true"] {
+  border-color: var(--lime);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.dash .ps-theme-check {
+  color: #22c55e;
+  width: 15px !important;
+  height: 15px !important;
 }
 
 .dash .ps-card-head {
@@ -643,7 +741,7 @@
 .dash .ps-footer {
   padding: 14px 24px 20px;
   border-top: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--surface, var(--bg));
   display: flex;
   flex-direction: column;
   gap: 9px;

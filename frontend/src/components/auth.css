@@ -20,10 +20,10 @@
   border-radius: 26px;
 }
 .auth-dialog[data-dark=true] {
-  --panel: #141415;
-  --ink: #fafafa;
-  --rule: #78787b;
-  --muted: #c2c1cb;
+  --panel: #1C1E1A;
+  --ink: #F5F5EF;
+  --rule: #353830;
+  --muted: #A6A99F;
   --warn: #ff9e84;
   color-scheme: dark;
 }

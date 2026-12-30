@@ -4,7 +4,14 @@ import { activityParams, roleParams } from "../services/activity";
 import { groupParams, newGroup } from "../services/group";
 import { Response, Router } from "express";
 import { supabaseAdmin } from "../lib/supabase";
-import { AuthenticatedRequest, requireAuth, sendApiError, createRateLimiter } from "../middleware/auth";
+import {
+  AuthenticatedRequest,
+  createRateLimiter,
+  requireAuth,
+  sendApiError,
+  verifyRoomAccess,
+} from "../middleware/auth";
+import { normalizePaymentInstructions } from "../services/paymongoService";
 
 const router = Router();
 const VALID_BIOMES = new Set(["beach", "camp", "foodtrip", "class"]);
@@ -95,70 +102,6 @@ router.post("/join", requireAuth, createRateLimiter({windowMs:60000,maxRequests:
   }
 });
 
-async function typing(req:AuthenticatedRequest,res:Response){
-  res.set("Cache-Control","private, no-store");
-  const active=req.method==="GET"?null:req.body?.active;
-  if(req.method==="POST" && typeof active!=="boolean")return sendApiError(res,400,"INVALID_TYPING","Invalid typing status.");
-  const result=await supabaseAdmin?.rpc("room_typing",{p_room:req.params.roomId,p_user:req.authUser!.id,p_active:active});
-  if(!result||result.error)return sendApiError(res,503,"UNAVAILABLE","Typing status unavailable.");
-  if(!result.data)return sendApiError(res,403,"FORBIDDEN_ROOM_ACCESS","Access denied.");
-  res.json(result.data);
-}
-const typingLimit=createRateLimiter({windowMs:60000,maxRequests:100,message:"Too many status updates."});
-router.get("/:roomId/typing",requireAuth,typingLimit,typing);
-router.post("/:roomId/typing",requireAuth,typingLimit,typing);
-
-async function activity(req: AuthenticatedRequest, res: Response) {
-  res.set("Cache-Control","private, no-store");
-  const room = String(req.params.roomId);
-  const args = activityParams(room,req.authUser!.id,req.method === "POST" ? req.body ?? null : undefined);
-  if (!args) return sendApiError(res,400,"INVALID_ACTIVITY","Check the amount, selection or message.");
-  try {
-    const result = await supabaseAdmin?.rpc("room_stream",args);
-    if (!result || result.error) throw Error();
-    if (!result.data) return sendApiError(res,403,"FORBIDDEN_ROOM_ACCESS","Access denied.");
-    if (result.data.conflict) return sendApiError(res,409,"ACTIVITY_CONFLICT",result.data.conflict);
-    if (req.method==="POST") req.app.get("io")?.to("room:"+room).emit("room_changed");
-    res.json(roomSummary(result.data,req.authUser!.id));
-  } catch {
-    sendApiError(res,503,"ACTIVITY_UNAVAILABLE","Could not load group activity.");
-  }
-}
-router.get("/:roomId/activity",requireAuth,createRateLimiter({windowMs:60000,maxRequests:90,message:"Please wait before refreshing."}),activity);
-router.post("/:roomId/activity",requireAuth,createRateLimiter({windowMs:60000,maxRequests:30,message:"Please wait before posting again."}),activity);
-
-router.post("/:roomId/treasurer", requireAuth, async (req:AuthenticatedRequest,res:Response)=>{
-  const args = roleParams(String(req.params.roomId),req.authUser!.id,req.body);
-  if (!args) return void sendApiError(res,400,"INVALID_MEMBER","Check the member and role.");
-  const result = await supabaseAdmin?.rpc("set_treasurer",args);
-  if (!result || result.error) return void sendApiError(res,503,"UPDATE_FAILED","Reload to check this role.");
-  if (!result.data) return void sendApiError(res,403,"FORBIDDEN","Only the owner can change member roles.");
-  req.app.get("io")?.to("room:"+args.p_room).emit("room_changed");
-  res.json({success:true});
-});
-
-router.get("/:roomId/export", requireAuth, createRateLimiter({windowMs:60000,maxRequests:10,message:"Wait before exporting again."}), async (req:AuthenticatedRequest,res:Response)=>{
-  res.set("Cache-Control","private, no-store");
-  const result=await supabaseAdmin?.rpc("ledger_export",{p_room:req.params.roomId,p_user:req.authUser!.id});
-  if(!result || result.error) return void sendApiError(res,503,"EXPORT_UNAVAILABLE","Could not load the ledger.");
-  if(!result.data) return void sendApiError(res,403,"FORBIDDEN","Owner or treasurer access required.");
-  if(result.data.length>2000) return void sendApiError(res,413,"EXPORT_LIMIT","Export supports 2,000 bills.");
-  res.json(result.data);
-});
-
-const detailsLimit=createRateLimiter({windowMs:60000,maxRequests:40,message:"Please wait before updating payment details."});
-async function details(req:AuthenticatedRequest,res:Response){
-  res.set("Cache-Control","private, no-store");
-  const params=paymentParams(String(req.params.roomId),req.authUser!.id,req.query.member,req.method==="POST"?req.body??null:undefined);
-  if(!params)return sendApiError(res,400,"INVALID_DETAILS","Check the account and QR image.");
-  const result=await supabaseAdmin?.rpc("room_payment_details",params);
-  if(!result||result.error)return sendApiError(res,503,"DETAILS_UNAVAILABLE","Payment details unavailable.");
-  if(!result.data)return sendApiError(res,403,"FORBIDDEN","Access denied.");
-  res.json(result.data);
-}
-router.get("/:roomId/payment-details",requireAuth,detailsLimit,details);
-router.post("/:roomId/payment-details",requireAuth,detailsLimit,details);
-
 router.get("/:roomId/liquidation",requireAuth,createRateLimiter({windowMs:60000,maxRequests:10,message:"Wait before exporting again."}),async(req:AuthenticatedRequest,res:Response)=>{
   res.set("Cache-Control","private, no-store");
   const result=await supabaseAdmin?.rpc("liquidation",{p_room:req.params.roomId,p_user:req.authUser!.id});
@@ -168,6 +111,65 @@ router.get("/:roomId/liquidation",requireAuth,createRateLimiter({windowMs:60000,
   if(report==="limit")return void sendApiError(res,413,"EXPORT_LIMIT","Ledger exceeds report limits.");
   if(!report)return void sendApiError(res,409,"INVALID_LEDGER","Check the ledger before exporting.");
   res.json(report);
+});
+
+/**
+ * PATCH /api/rooms/:roomId/payment-instructions
+ * Allows a group Owner or Treasurer to configure recipient payment instructions (GCash, Bank, Cash).
+ */
+router.patch("/:roomId/payment-instructions", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  res.set("Cache-Control", "private, no-store");
+  const user = req.authUser;
+  if (!user) {
+    sendApiError(res, 401, "UNAUTHORIZED", "Authentication required.");
+    return;
+  }
+
+  const roomId = typeof req.params.roomId === "string" ? req.params.roomId.trim() : "";
+  if (!roomId) {
+    sendApiError(res, 400, "MISSING_ROOM_ID", "Valid roomId is required.");
+    return;
+  }
+
+  const access = await verifyRoomAccess(user.id, roomId);
+  if (!access.allowed) {
+    sendApiError(res, 403, "FORBIDDEN_ROOM_ACCESS", "You do not have access to this group.");
+    return;
+  }
+  if (access.role !== "owner" && access.role !== "treasurer") {
+    sendApiError(
+      res,
+      403,
+      "FORBIDDEN_TREASURER_ONLY",
+      "Only a group Treasurer or Owner can edit payment instructions."
+    );
+    return;
+  }
+
+  const db = supabaseAdmin;
+  if (!db) {
+    sendApiError(res, 503, "DB_UNAVAILABLE", "Database is not configured.");
+    return;
+  }
+
+  const instructions = normalizePaymentInstructions(req.body?.instructions ?? req.body);
+  const { data, error } = await db
+    .from("rooms")
+    .update({ payment_instructions: instructions, updated_at: new Date().toISOString() })
+    .eq("id", roomId)
+    .select("id, payment_instructions")
+    .maybeSingle();
+
+  if (error || !data) {
+    sendApiError(res, 500, "INSTRUCTIONS_UPDATE_FAILED", "Could not save payment instructions.");
+    return;
+  }
+
+  res.json({
+    success: true,
+    roomId: data.id,
+    instructions: normalizePaymentInstructions(data.payment_instructions),
+  });
 });
 
 export default router;

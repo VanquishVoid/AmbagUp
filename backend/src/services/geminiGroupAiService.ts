@@ -842,7 +842,7 @@ export function computeGroupFinancialSummary(input: SummaryDbInput): GroupFinanc
     const amt = toCents(pay.amount);
     if (!Number.isFinite(amt)) continue;
 
-    if (pay.status === "verified") {
+    if (pay.status === "verified" || pay.status === "paid") {
       totalApprovedCents += amt;
       approvedCount++;
       if (pay.user_id) {
@@ -853,13 +853,23 @@ export function computeGroupFinancialSummary(input: SummaryDbInput): GroupFinanc
       if (linked?.paid_by && linked.paid_by !== pay.user_id) {
         netCents.set(linked.paid_by, (netCents.get(linked.paid_by) ?? 0) - amt);
       }
-    } else if (pay.status === "pending") {
+    } else if (
+      pay.status === "pending" ||
+      pay.status === "pending_verification" ||
+      pay.status === "processing"
+    ) {
       totalPendingCents += amt;
       pendingCount++;
       if (pay.user_id) {
         pendingPayCents.set(pay.user_id, (pendingPayCents.get(pay.user_id) ?? 0) + amt);
       }
-    } else if (pay.status === "rejected") {
+    } else if (
+      pay.status === "rejected" ||
+      pay.status === "failed" ||
+      pay.status === "expired" ||
+      pay.status === "cancelled" ||
+      pay.status === "refunded"
+    ) {
       totalRejectedCents += amt;
     }
   }

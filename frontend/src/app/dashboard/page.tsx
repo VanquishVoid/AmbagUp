@@ -35,20 +35,20 @@ import {
 } from "lucide-react";
 import PaymentDetails from "./PaymentDetails";
 import { Settlement, GroupActions, RoomChat, RoomTools, useActivity } from "./RoomTools";
-import Wordmark from "@/components/Wordmark";
-import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
-import GroupAiChatPanel from "@/components/GroupAiChatPanel";
-import RepaymentsPanel from "@/components/RepaymentsPanel";
-import GroupSummaryPanel from "@/components/GroupSummaryPanel";
-import ProfileSettingsModal, { DEFAULT_PRIVACY_SETTINGS, ProfileData } from "@/components/ProfileSettingsModal";
-import { useTheme } from "@/components/ThemeProvider";
-import NotificationCenter, { NotificationItem } from "@/components/NotificationCenter";
+import Wordmark from "@/components/brand/Wordmark";
+import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/room/ReceiptScanModal";
+import GroupAiChatPanel from "@/components/room/GroupAiChatPanel";
+import RepaymentsPanel from "@/components/room/RepaymentsPanel";
+import GroupSummaryPanel from "@/components/room/GroupSummaryPanel";
+import ProfileSettingsModal, { DEFAULT_PRIVACY_SETTINGS, ProfileData } from "@/components/profile/ProfileSettingsModal";
+import { useTheme } from "@/components/ui/ThemeProvider";
+import NotificationCenter, { NotificationItem } from "@/components/ui/NotificationCenter";
 import {
   ConfirmModal,
   DashboardSkeleton,
   ToastMessage,
   ToastViewport,
-} from "@/components/FeedbackUI";
+} from "@/components/ui/FeedbackUI";
 import {
   dropdownVariants,
   EASE_STANDARD,
@@ -57,10 +57,10 @@ import {
   staggerListVariants,
   useCountUp,
 } from "@/lib/motion";
-import "@/components/landing.css";
+import "@/components/landing/landing.css";
 import "./dashboard.css";
 import "./room.css";
-import "@/components/dashboard-interactions.css";
+import "@/components/ui/dashboard-interactions.css";
 
 type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean; canEdit?: boolean; edit?: { revision: number; shares: Record<string, number> } };
 type Group = { id: string; name: string; biome: string; target_amount?: number; targetAmount?: number; inviteCode?: string | null; members: number; balance: number | null; expenses: Expense[] };

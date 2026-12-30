@@ -4,7 +4,7 @@ import { useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { ArrowUpRight, Minus, Plus } from "lucide-react";
 import "./group-invite.css";
-import Wordmark from "./Wordmark";
+import Wordmark from "../brand/Wordmark";
 
 type Group = { name: string; count: number; goal: number };
 

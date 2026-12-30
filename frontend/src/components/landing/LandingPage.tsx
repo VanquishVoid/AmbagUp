@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUpRight, Minus, Plus, X } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
-import AuthModal, { AuthUser } from "./AuthModal";
+import AuthModal, { AuthUser } from "../auth/AuthModal";
 import GroupInvite from "./GroupInvite";
-import Wordmark from "./Wordmark";
+import Wordmark from "../brand/Wordmark";
 import ReceiptTransition from "./ReceiptTransition";
 import "./landing.css";
 

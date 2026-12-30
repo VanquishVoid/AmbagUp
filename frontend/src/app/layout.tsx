@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { THEME_INIT_SCRIPT, ThemeProvider } from "@/components/ThemeProvider";
+import { THEME_INIT_SCRIPT, ThemeProvider } from "@/components/ui/ThemeProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {

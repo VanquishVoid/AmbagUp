@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Eye, EyeOff, Moon, Sun, X } from "lucide-react";
-import { useTheme } from "./ThemeProvider";
-import Wordmark from "./Wordmark";
+import { useTheme } from "../ui/ThemeProvider";
+import Wordmark from "../brand/Wordmark";
 import "./auth.css";
 
 // Only login is safe to replay after a dropped response. Never repeat account creation.

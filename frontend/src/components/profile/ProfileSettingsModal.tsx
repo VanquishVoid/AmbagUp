@@ -23,7 +23,7 @@ import {
   X,
   AlertCircle,
 } from "lucide-react";
-import { ThemeMode, useTheme } from "./ThemeProvider";
+import { ThemeMode, useTheme } from "../ui/ThemeProvider";
 import "./profile-settings.css";
 
 export interface PrivacySettings {

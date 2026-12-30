@@ -40,7 +40,10 @@ import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/room/Rec
 import GroupAiChatPanel from "@/components/room/GroupAiChatPanel";
 import RepaymentsPanel from "@/components/room/RepaymentsPanel";
 import GroupSummaryPanel from "@/components/room/GroupSummaryPanel";
+import RoomExtrasPanel from "@/components/room/RoomExtrasPanel";
 import ProfileSettingsModal, { DEFAULT_PRIVACY_SETTINGS, ProfileData } from "@/components/profile/ProfileSettingsModal";
+import { getBudgetBurnStatus } from "@/lib/expenseMeta";
+import { downloadReceiptSummaryPng } from "@/lib/summaryCardPng";
 import { useTheme } from "@/components/ui/ThemeProvider";
 import NotificationCenter, { NotificationItem } from "@/components/ui/NotificationCenter";
 import {
@@ -888,12 +891,21 @@ export default function Dashboard() {
       const qp = new URLSearchParams(location.search);
       const retPayId = qp.get("payment_id");
       const retRoomId = qp.get("room_id");
+      const directRoomId = qp.get("room");
       if (retPayId && retRoomId) {
         const targetGroup = dashData.groups.find(g => g.id === retRoomId);
         if (targetGroup) {
           setGroup(targetGroup);
           setRoomTab("repayments");
           setPaymentReturn({ paymentId: retPayId, roomId: retRoomId, hint: qp.get("gateway_return") });
+          setTimeout(() => dialog.current?.showModal(), 50);
+        }
+        history.replaceState(null, "", "/dashboard");
+      } else if (directRoomId) {
+        const targetGroup = dashData.groups.find(g => g.id === directRoomId);
+        if (targetGroup) {
+          setGroup(targetGroup);
+          setRoomTab("expenses");
           setTimeout(() => dialog.current?.showModal(), 50);
         }
         history.replaceState(null, "", "/dashboard");
@@ -1859,8 +1871,60 @@ export default function Dashboard() {
                 {demo && group.balance !== null && <div>Your share <b>{display((paid - Math.round(group.balance * 100)) / 100)}</b></div>}
                 {!demo && !hidden && feed.data && <GroupActions key={group.id} room={group.id} user={account.userId} goal={goal} data={feed.data} reload={feed.retry}/>}
                 {goal > 0 && (demo || hidden || !feed.data) && <div>Fund goal <b>{display(goal)}</b></div>}
+                {goal > 0 && !hidden && (() => {
+                  const burn = getBudgetBurnStatus(spent / 100, goal);
+                  if (!burn || burn.level === "ok") return null;
+                  return (
+                    <div
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: 8,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        background: burn.level === "exceeded" ? "rgba(239,68,68,0.14)" : "rgba(245,158,11,0.16)",
+                        color: burn.level === "exceeded" ? "#dc2626" : "#b45309",
+                      }}
+                    >
+                      {burn.message}
+                    </div>
+                  );
+                })()}
                 {group.inviteCode && <div>Invite code {hidden ? "••••••" :
                   <input aria-label="Invite code" readOnly value={group.inviteCode} onFocus={e => e.target.select()} />}</div>}
+                {group.inviteCode && !hidden && (
+                  <button
+                    type="button"
+                    className="ledger-manual-btn"
+                    style={{ width: "100%", justifyContent: "center" }}
+                    onClick={() => {
+                      const url = `${window.location.origin}/join?code=${encodeURIComponent(group.inviteCode!)}`;
+                      navigator.clipboard?.writeText(url).catch(() => {});
+                      setCopiedCode(true);
+                      setTimeout(() => setCopiedCode(false), 2000);
+                    }}
+                  >
+                    {copiedCode ? <><Check size={14} /> Join link copied!</> : <><Copy size={14} /> Copy /join link</>}
+                  </button>
+                )}
+                {!hidden && (
+                  <button
+                    type="button"
+                    className="ledger-manual-btn"
+                    style={{ width: "100%", justifyContent: "center" }}
+                    onClick={() =>
+                      downloadReceiptSummaryPng({
+                        groupName: group.name,
+                        memberCount: group.members,
+                        totalSpent: spent / 100,
+                        goalAmount: goal,
+                        inviteCode: group.inviteCode,
+                        expenses: group.expenses,
+                      })
+                    }
+                  >
+                    Share Summary PNG
+                  </button>
+                )}
                 {!demo && feed.data && <>
                   <div className="roomMembers">{feed.data.members.map(m=><span key={m.id}><i>{m.name[0]}</i>{m.name}{m.role==="member"?"":" · "+m.role}</span>)}</div>
                   {!hidden && <RoomTools roomName={group.name} role={feed.data.members.find(m=>m.id===account.userId)?.role} room={group.id} reload={feed.retry} code={group.inviteCode ?? undefined} hasExpenses={!!group.expenses.length} members={feed.data.members}/>}
@@ -1915,12 +1979,22 @@ export default function Dashboard() {
           )}
 
           {!hidden && roomTab === "summary" && (
-            <GroupSummaryPanel
-              roomId={group.id}
-              roomName={group.name}
-              demo={demo}
-              demoExpenses={group.expenses}
-            />
+            <>
+              <GroupSummaryPanel
+                roomId={group.id}
+                roomName={group.name}
+                demo={demo}
+                demoExpenses={group.expenses}
+              />
+              <RoomExtrasPanel
+                roomId={group.id}
+                roomName={group.name}
+                memberCount={group.members}
+                goalAmount={goal}
+                inviteCode={group.inviteCode}
+                expenses={group.expenses}
+              />
+            </>
           )}
         </div>
       </article>}

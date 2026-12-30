@@ -14,6 +14,13 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import {
+  EXPENSE_CATEGORIES,
+  ExpenseCategory,
+  TRAVEL_CURRENCIES,
+  convertToPhp,
+  inferExpenseCategory,
+} from "@/lib/expenseMeta";
 import "./receipt-scan.css";
 
 const MAX_FILE_SIZE_BYTES = 8 * 1024 * 1024;
@@ -37,6 +44,8 @@ export interface ConfirmedExpensePayload {
   totalAmount: number;
   date: string;
   currency: string;
+  category?: ExpenseCategory;
+  dueDate?: string | null;
   receiptNumber: string | null;
   items: Array<{
     name: string;
@@ -142,6 +151,8 @@ export default function ReceiptScanModal({
   const [splitMode,setSplitMode] = useState("equal");
   const [portions,setPortions] = useState<Record<string,string>>({});
   const [saving, setSaving] = useState(false);
+  const [category, setCategory] = useState<ExpenseCategory>("Other");
+  const [dueDate, setDueDate] = useState("");
 
   // Review / editable expense fields
   const [merchant, setMerchant] = useState("");
@@ -404,18 +415,31 @@ export default function ReceiptScanModal({
     setErrorMsg("");
 
     const cleanTitle = merchant.trim();
-    const numericTotal = parseOptionalNumber(total);
+    const rawNumericTotal = parseOptionalNumber(total);
 
     if (!cleanTitle) {
       setErrorMsg("Please enter a merchant or expense title before confirming.");
       return;
     }
-    if (numericTotal === null || numericTotal <= 0) {
+    if (rawNumericTotal === null || rawNumericTotal <= 0) {
       setErrorMsg("Please enter a valid final total greater than 0 before confirming.");
       return;
     }
 
-    if ((currency.trim() || "PHP").toUpperCase() !== "PHP") return setErrorMsg("Convert the receipt to PHP before saving.");
+    const activeCurrency = (currency.trim() || "PHP").toUpperCase();
+    const numericTotal =
+      activeCurrency === "PHP"
+        ? rawNumericTotal
+        : convertToPhp(rawNumericTotal, activeCurrency);
+    const currObj = TRAVEL_CURRENCIES.find((c) => c.code === activeCurrency);
+    const finalTitle =
+      activeCurrency === "PHP"
+        ? cleanTitle
+        : cleanTitle.includes(activeCurrency)
+        ? cleanTitle
+        : `${cleanTitle} (${currObj?.symbol ?? ""}${rawNumericTotal.toLocaleString()} ${activeCurrency})`;
+    const resolvedCategory =
+      category === "Other" ? inferExpenseCategory(finalTitle) : category;
     const entries = items.filter(item=>item.name.trim());
     const shares = splitMode==="equal" ? undefined : splitMode==="itemized"
       ? entries.map(item=>({ member:portions[item.id],amount:parseOptionalNumber(item.subtotal) }))
@@ -427,10 +451,12 @@ export default function ReceiptScanModal({
       await onConfirmExpense({
         splitMode, shares,
         roomId,
-        title: cleanTitle,
+        title: finalTitle,
         totalAmount: numericTotal,
         date: date || new Date().toISOString().slice(0, 10),
-        currency: currency.trim() || "PHP",
+        currency: "PHP",
+        category: resolvedCategory,
+        dueDate: dueDate.trim() || null,
         receiptNumber: receiptNumber.trim() || null,
         items: items
           .filter((i) => i.name.trim().length > 0)
@@ -975,6 +1001,47 @@ export default function ReceiptScanModal({
                   </label>)}
                 </>}
               </div>}
+              {/* Category, Optional Due Date & Multi-Currency Travel Converter */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 12 }}>
+                <label className="rscan-field">
+                  <span className="rscan-field-label">Category</span>
+                  <select
+                    className="rscan-input"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
+                  >
+                    {EXPENSE_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="rscan-field">
+                  <span className="rscan-field-label">Currency (Auto -&gt; PHP)</span>
+                  <select
+                    className="rscan-input"
+                    value={(currency || "PHP").toUpperCase()}
+                    onChange={(e) => setCurrency(e.target.value)}
+                  >
+                    {TRAVEL_CURRENCIES.map((c) => (
+                      <option key={c.code} value={c.code}>{c.code} ({c.symbol})</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="rscan-field">
+                  <span className="rscan-field-label">Payment Due Date (Optional)</span>
+                  <input
+                    type="date"
+                    className="rscan-input"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                  />
+                </label>
+              </div>
+              {(currency || "PHP").toUpperCase() !== "PHP" && parseOptionalNumber(total) !== null && (
+                <div className="rscan-calc-hint" style={{ marginBottom: 10, fontWeight: 600 }}>
+                  Travel conversion: {(currency || "PHP").toUpperCase()} {Number(total).toLocaleString()} -&gt; ₱{convertToPhp(Number(total), (currency || "PHP").toUpperCase()).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} PHP (saved in PHP)
+                </div>
+              )}
               <div className="rscan-total-row">
                 <div>
                   <div className="rscan-field-label">

@@ -149,3 +149,13 @@ See [local testing](README.md#local-group-journey). The manual journey passed wi
 - [x] **`@AmbagAI` Taglish Chat Parser**: Create expense cards from natural chat messages
 - [x] **GCash / Maya Proof Auto-Check**: Read amount & reference number from uploaded screenshots
 - [x] **AI Trip / Class Liquidation Summary**: One-click clean financial recap
+
+
+### 9. High-Demand User Features
+- [x] Installable PWA (`frontend/public/manifest.json` + mobile web-app metadata in `layout.tsx`)
+- [x] Shareable deep-link routes (`/join?code=XXXXXX` and `/dashboard?room=ID`) + 1-click Copy Join Link
+- [x] Shareable PNG "Resibo" Summary Card export (`frontend/src/lib/summaryCardPng.ts`)
+- [x] Expense Categories (`Food & Drinks`, `Stay & Lodging`, `Transpo & Gas`, `Activities`, `Class & Printing`, `Other`) + visual Category Breakdown & 80%/100% Budget Burn Alerts
+- [x] Optional Payment Due Dates & overdue status helpers (`frontend/src/lib/expenseMeta.ts`)
+- [x] Multi-Currency Travel Converter (`USD`, `JPY`, `KRW`, `THB`, `SGD`, `TWD`, `HKD`, `EUR` -> auto-converted to PHP)
+- [x] Ghost / Unregistered Guest Members manager + chronological Room Activity & Audit Log (`RoomExtrasPanel.tsx` + `supabase/migrations/20261231000100_demand_features.sql`)

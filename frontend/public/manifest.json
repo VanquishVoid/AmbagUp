@@ -1,0 +1,19 @@
+{
+  "name": "AmbagUp — Group Expenses & Money Pot",
+  "short_name": "AmbagUp",
+  "description": "Track group contributions, split receipts with AI, chat with your barkada, and settle via GCash QR or PayMongo.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f8f8f2",
+  "theme_color": "#10110e",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

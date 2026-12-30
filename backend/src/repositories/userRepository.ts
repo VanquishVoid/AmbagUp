@@ -8,7 +8,71 @@ import { supabaseAdmin } from "../lib/supabase";
  * Falls back to in-memory Maps if SUPABASE_SECRET_KEY has not been added yet.
  */
 
-export type AuthProvider = "local" | "google" | "discord" | "facebook";
+export type AuthProvider = "local" | "google" | "discord";
+
+export interface PrivacySettings {
+  profileVisibility: "members" | "restricted";
+  hideEmail: boolean;
+  showAvatar: boolean;
+  showActivityStats: boolean;
+}
+
+export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
+  profileVisibility: "members",
+  hideEmail: true,
+  showAvatar: true,
+  showActivityStats: true,
+};
+
+export function normalizePrivacySettings(
+  input?: Partial<PrivacySettings> | Record<string, unknown> | null,
+  base: PrivacySettings = DEFAULT_PRIVACY_SETTINGS
+): PrivacySettings {
+  const src = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const vis = src.profileVisibility;
+  return {
+    profileVisibility: vis === "restricted" || vis === "members" ? vis : base.profileVisibility,
+    hideEmail: typeof src.hideEmail === "boolean" ? src.hideEmail : base.hideEmail,
+    showAvatar: typeof src.showAvatar === "boolean" ? src.showAvatar : base.showAvatar,
+    showActivityStats:
+      typeof src.showActivityStats === "boolean" ? src.showActivityStats : base.showActivityStats,
+  };
+}
+
+const MAX_AVATAR_DATA_URI_CHARS = 350_000;
+
+export function validateAvatarUrl(
+  value: unknown
+): { valid: true; value: string | null } | { valid: false; error: string } {
+  if (value === null || value === "") {
+    return { valid: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { valid: false, error: "Invalid profile picture format." };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return { valid: true, value: null };
+
+  if (trimmed.startsWith("data:")) {
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+      return { valid: false, error: "Profile picture must be a valid JPG, PNG, or WebP image." };
+    }
+    if (trimmed.length > MAX_AVATAR_DATA_URI_CHARS) {
+      return { valid: false, error: "Profile picture is too large. Please choose a smaller image." };
+    }
+    return { valid: true, value: trimmed };
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || trimmed.length > 2048) {
+      return { valid: false, error: "Profile picture URL must use HTTPS." };
+    }
+    return { valid: true, value: trimmed };
+  } catch {
+    return { valid: false, error: "Invalid profile picture URL." };
+  }
+}
 
 export interface UserRecord {
   id: string;
@@ -16,6 +80,7 @@ export interface UserRecord {
   name: string;
   avatarColor: string;
   avatarUrl?: string | null;
+  privacySettings?: PrivacySettings;
   provider: AuthProvider;
   passwordHash: string | null; // null for OAuth-only users
   createdAt: string;
@@ -33,12 +98,14 @@ interface DbUserRow {
   name: string;
   avatar_color: string;
   avatar_url?: string | null;
+  privacy_settings?: Partial<PrivacySettings> | null;
   provider: AuthProvider;
   password_hash: string | null;
   created_at: string;
 }
 
-const USER_SELECT = "id, email, name, avatar_color, avatar_url, provider, password_hash, created_at";
+const USER_SELECT =
+  "id, email, name, avatar_color, avatar_url, privacy_settings, provider, password_hash, created_at";
 
 function mapRowToUser(row: DbUserRow): UserRecord {
   return {
@@ -47,6 +114,7 @@ function mapRowToUser(row: DbUserRow): UserRecord {
     name: row.name,
     avatarColor: row.avatar_color,
     avatarUrl: row.avatar_url ?? null,
+    privacySettings: normalizePrivacySettings(row.privacy_settings),
     provider: row.provider,
     passwordHash: row.password_hash,
     createdAt: row.created_at,
@@ -124,6 +192,7 @@ export const userRepository = {
       id: id || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       email: normalizedEmail,
       avatarUrl: input.avatarUrl ?? null,
+      privacySettings: normalizePrivacySettings(input.privacySettings),
       createdAt: new Date().toISOString(),
     };
     usersByEmail.set(normalizedEmail, record);
@@ -149,6 +218,63 @@ export const userRepository = {
     if (existing && !existing.avatarUrl) {
       existing.avatarUrl = avatarUrl;
     }
+  },
+
+  async updateProfile(
+    id: string,
+    updates: {
+      name?: string;
+      avatarColor?: string;
+      avatarUrl?: string | null;
+      privacySettings?: Partial<PrivacySettings>;
+    }
+  ): Promise<UserRecord | null> {
+    const existingUser = await this.findById(id);
+    if (!existingUser) return null;
+
+    const patch: Record<string, unknown> = {};
+    if (typeof updates.name === "string" && updates.name.trim()) {
+      patch.name = updates.name.trim().slice(0, 40);
+    }
+    if (typeof updates.avatarColor === "string" && /^#[0-9a-fA-F]{6}$/.test(updates.avatarColor.trim())) {
+      patch.avatar_color = updates.avatarColor.trim();
+    }
+    if (updates.avatarUrl !== undefined) {
+      patch.avatar_url = updates.avatarUrl;
+    }
+    if (updates.privacySettings !== undefined) {
+      patch.privacy_settings = normalizePrivacySettings(
+        updates.privacySettings,
+        normalizePrivacySettings(existingUser.privacySettings)
+      );
+    }
+    if (Object.keys(patch).length === 0) {
+      return existingUser;
+    }
+
+    if (supabaseAdmin) {
+      const { data, error } = await supabaseAdmin
+        .from("users")
+        .update(patch)
+        .eq("id", id)
+        .select(USER_SELECT)
+        .maybeSingle<DbUserRow>();
+
+      if (error) {
+        throw new Error(`Supabase updateProfile failed: ${error.message}`);
+      }
+      return data ? mapRowToUser(data) : null;
+    }
+
+    const existing = usersById.get(id);
+    if (!existing) return null;
+    if (typeof patch.name === "string") existing.name = patch.name;
+    if (typeof patch.avatar_color === "string") existing.avatarColor = patch.avatar_color;
+    if (updates.avatarUrl !== undefined) existing.avatarUrl = updates.avatarUrl;
+    if (patch.privacy_settings) {
+      existing.privacySettings = patch.privacy_settings as PrivacySettings;
+    }
+    return { ...existing };
   },
 
   async updatePassword(email: string, newPasswordHash: string): Promise<boolean> {

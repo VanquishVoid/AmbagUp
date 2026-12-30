@@ -5,20 +5,18 @@ import { signSessionToken } from "../utils/authCrypto";
 import { isSupabaseConfigured } from "../lib/supabase";
 import { resolveAllowedRedirectOrigin, RecoveryError } from "../services/passwordRecoveryService";
 
-export type OAuthProvider = "google" | "discord" | "facebook";
-export const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord", "facebook"];
+export type OAuthProvider = "google" | "discord";
+export const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord"];
 
 const PROVIDER_META: Record<OAuthProvider, { label: string; color: string; scopes?: string }> = {
   google: { label: "Google", color: "#ceff00" },
   discord: { label: "Discord", color: "#5865f2", scopes: "identify email" },
-  facebook: { label: "Facebook", color: "#1877f2", scopes: "email public_profile" },
 };
 
 const PROVIDER_LABELS: Record<AuthProvider, string> = {
   local: "Email & Password",
   google: "Google",
   discord: "Discord",
-  facebook: "Facebook",
 };
 
 export interface SupabaseOAuthIdentity {
@@ -99,12 +97,11 @@ async function fetchSupabaseEnabledProviders(url: string, key: string): Promise<
     headers: { apikey: key },
     signal: AbortSignal.timeout(6000),
   });
-  if (!response.ok) return { google: false, discord: false, facebook: false };
+  if (!response.ok) return { google: false, discord: false };
   const ext = ((await response.json()) as { external?: Record<string, boolean> }).external ?? {};
   return {
     google: ext.google === true,
     discord: ext.discord === true,
-    facebook: ext.facebook === true,
   };
 }
 
@@ -153,12 +150,11 @@ export function createSocialOAuthRouter(deps: SocialOAuthDeps = {}): Router {
     if (deps.getProvidersStatus) return deps.getProvidersStatus();
     const { SUPABASE_URL: url, SUPABASE_PUBLISHABLE_KEY: key } = process.env;
     if (!isSupabaseConfigured || !url || !key) {
-      return { google: false, discord: false, facebook: false };
+      return { google: false, discord: false };
     }
     return fetchSupabaseEnabledProviders(url, key).catch(() => ({
       google: false,
       discord: false,
-      facebook: false,
     }));
   };
 
@@ -195,7 +191,7 @@ export function createSocialOAuthRouter(deps: SocialOAuthDeps = {}): Router {
   router.get("/providers", async (_req, res) => {
     res.set("Cache-Control", "private, max-age=60");
     if (!checkConfigured()) {
-      res.json({ google: false, discord: false, facebook: false });
+      res.json({ google: false, discord: false });
       return;
     }
     res.json(await getProvidersStatus());

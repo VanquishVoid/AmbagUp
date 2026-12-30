@@ -3,8 +3,12 @@ import { isSupabaseConfigured } from "../lib/supabase";
 import { createRateLimiter } from "../middleware/auth";
 import {
   AuthProvider,
+  DEFAULT_PRIVACY_SETTINGS,
+  normalizePrivacySettings,
+  PrivacySettings,
   UserRecord,
   userRepository,
+  validateAvatarUrl,
 } from "../repositories/userRepository";
 import { EmailDeliveryError } from "../services/emailService";
 import {
@@ -24,6 +28,9 @@ export interface AuthRouterDeps {
   recovery?: RecoveryServiceDeps;
   recoveryRateLimiter?: RequestHandler;
   verifyRateLimiter?: RequestHandler;
+  loginRateLimiter?: RequestHandler;
+  registerRateLimiter?: RequestHandler;
+  changePasswordRateLimiter?: RequestHandler;
 }
 
 function handle(action: (req: Request, res: Response) => Promise<void>) {
@@ -56,6 +63,8 @@ function toSafeUser(user: UserRecord) {
     name: user.name,
     avatarColor: user.avatarColor,
     avatarUrl: user.avatarUrl ?? null,
+    privacySettings: normalizePrivacySettings(user.privacySettings),
+    hasPassword: Boolean(user.passwordHash),
     provider: user.provider,
     createdAt: user.createdAt,
   };
@@ -84,8 +93,35 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       message: "Too many verification attempts. Please wait a few minutes before trying again.",
     });
 
+  const loginRateLimiter =
+    deps.loginRateLimiter ??
+    createRateLimiter({
+      windowMs: 15 * 60 * 1000,
+      maxRequests: 20,
+      code: "RATE_LIMIT_EXCEEDED",
+      message: "Too many login attempts. Please wait a few minutes before trying again.",
+    });
+
+  const registerRateLimiter =
+    deps.registerRateLimiter ??
+    createRateLimiter({
+      windowMs: 15 * 60 * 1000,
+      maxRequests: 10,
+      code: "RATE_LIMIT_EXCEEDED",
+      message: "Too many registration attempts. Please wait a few minutes before trying again.",
+    });
+
+  const changePasswordRateLimiter =
+    deps.changePasswordRateLimiter ??
+    createRateLimiter({
+      windowMs: 15 * 60 * 1000,
+      maxRequests: 10,
+      code: "RATE_LIMIT_EXCEEDED",
+      message: "Too many password change attempts. Please wait a few minutes before trying again.",
+    });
+
   // POST /api/auth/register
-  router.post("/register", handle(async (req, res) => {
+  router.post("/register", registerRateLimiter, handle(async (req, res) => {
     const { email, password, name, avatarColor } = req.body ?? {};
 
     if (!email || typeof email !== "string" || !email.includes("@")) {
@@ -132,7 +168,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
   }));
 
   // POST /api/auth/login
-  router.post("/login", handle(async (req, res) => {
+  router.post("/login", loginRateLimiter, handle(async (req, res) => {
     const { email, password } = req.body ?? {};
 
     if (!email || !password) {
@@ -172,7 +208,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       return;
     }
     const { provider } = req.body ?? {};
-    const allowed: AuthProvider[] = ["google", "discord", "facebook"];
+    const allowed: AuthProvider[] = ["google", "discord"];
 
     if (!allowed.includes(provider)) {
       res.status(400).json({ error: "Unsupported OAuth provider." });
@@ -316,9 +352,147 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
             email: payload.email,
             name: payload.name,
             avatarColor: payload.avatarColor,
+            avatarUrl: null,
+            privacySettings: DEFAULT_PRIVACY_SETTINGS,
+            hasPassword: payload.provider === "local",
             provider: payload.provider,
           },
     });
+  }));
+
+  // PATCH /api/auth/me — Updates the signed-in user's display name, profile picture, and privacy settings
+  router.patch("/me", handle(async (req, res) => {
+    const header = req.headers.authorization;
+    if (!header || !header.startsWith("Bearer ")) {
+      res.status(401).json({ error: "Missing authorization token." });
+      return;
+    }
+
+    const payload = verifySessionToken(header.slice(7));
+    if (!payload) {
+      res.status(401).json({ error: "Invalid or expired session token." });
+      return;
+    }
+
+    const { name, avatarColor, avatarUrl, privacySettings } = req.body ?? {};
+    const cleanName = typeof name === "string" ? name.trim().slice(0, 40) : undefined;
+    const cleanColor = typeof avatarColor === "string" ? avatarColor.trim() : undefined;
+
+    if (cleanName !== undefined && cleanName.length === 0) {
+      res.status(400).json({ error: "Display name cannot be empty." });
+      return;
+    }
+    if (cleanColor !== undefined && !/^#[0-9a-fA-F]{6}$/.test(cleanColor)) {
+      res.status(400).json({ error: "Please select a valid avatar color." });
+      return;
+    }
+
+    let validatedAvatar: string | null | undefined = undefined;
+    if (avatarUrl !== undefined) {
+      const check = validateAvatarUrl(avatarUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      validatedAvatar = check.value;
+    }
+
+    let validatedPrivacy: Partial<PrivacySettings> | undefined = undefined;
+    if (privacySettings !== undefined) {
+      if (!privacySettings || typeof privacySettings !== "object" || Array.isArray(privacySettings)) {
+        res.status(400).json({ error: "Invalid privacy settings payload." });
+        return;
+      }
+      const p = privacySettings as Record<string, unknown>;
+      if (
+        p.profileVisibility !== undefined &&
+        p.profileVisibility !== "members" &&
+        p.profileVisibility !== "restricted"
+      ) {
+        res.status(400).json({ error: "Invalid profile visibility option." });
+        return;
+      }
+      validatedPrivacy = {
+        ...(p.profileVisibility !== undefined
+          ? { profileVisibility: p.profileVisibility as "members" | "restricted" }
+          : {}),
+        ...(typeof p.hideEmail === "boolean" ? { hideEmail: p.hideEmail } : {}),
+        ...(typeof p.showAvatar === "boolean" ? { showAvatar: p.showAvatar } : {}),
+        ...(typeof p.showActivityStats === "boolean" ? { showActivityStats: p.showActivityStats } : {}),
+      };
+    }
+
+    const updated = await userRepository.updateProfile(payload.sub, {
+      ...(cleanName !== undefined ? { name: cleanName } : {}),
+      ...(cleanColor !== undefined ? { avatarColor: cleanColor } : {}),
+      ...(validatedAvatar !== undefined ? { avatarUrl: validatedAvatar } : {}),
+      ...(validatedPrivacy !== undefined ? { privacySettings: validatedPrivacy } : {}),
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: "Account not found." });
+      return;
+    }
+
+    const token = signSessionToken({
+      sub: updated.id,
+      email: updated.email,
+      name: updated.name,
+      avatarColor: updated.avatarColor,
+      provider: updated.provider,
+    });
+
+    res.json({ success: true, user: toSafeUser(updated), token });
+  }));
+
+  // POST /api/auth/change-password — Authenticated password change for accounts with password auth
+  router.post("/change-password", changePasswordRateLimiter, handle(async (req, res) => {
+    const header = req.headers.authorization;
+    if (!header || !header.startsWith("Bearer ")) {
+      res.status(401).json({ error: "Missing authorization token." });
+      return;
+    }
+    const payload = verifySessionToken(header.slice(7));
+    if (!payload) {
+      res.status(401).json({ error: "Invalid or expired session token." });
+      return;
+    }
+
+    const { currentPassword, newPassword, confirmPassword } = req.body ?? {};
+    const user = await userRepository.findById(payload.sub);
+    if (!user) {
+      res.status(404).json({ error: "Account not found." });
+      return;
+    }
+    if (!user.passwordHash) {
+      res.status(400).json({
+        error: "Your account signs in with a social provider. Use password recovery to set a backup password.",
+        code: "OAUTH_ACCOUNT_NO_PASSWORD",
+      });
+      return;
+    }
+    if (typeof currentPassword !== "string" || !verifyPassword(currentPassword, user.passwordHash)) {
+      res.status(401).json({ error: "Current password is incorrect.", code: "INVALID_CURRENT_PASSWORD" });
+      return;
+    }
+
+    const check = validateStrongPassword(newPassword, confirmPassword);
+    if (!check.valid) {
+      res.status(400).json({ error: check.error, code: check.code });
+      return;
+    }
+    if (verifyPassword(String(newPassword), user.passwordHash)) {
+      res.status(400).json({ error: "New password must be different from your current password." });
+      return;
+    }
+
+    const updated = await userRepository.updatePassword(user.email, hashPassword(String(newPassword)));
+    if (!updated) {
+      res.status(500).json({ error: "Could not update password. Please try again." });
+      return;
+    }
+
+    res.json({ success: true, message: "Password updated successfully." });
   }));
 
   return router;

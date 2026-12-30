@@ -25,6 +25,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [x] Connect the chat parser, proof extraction and group summary in section 8. Require human confirmation for expenses and treasurer approval for repayments. Test blurred receipts, duplicate submissions, incorrect totals and unavailable AI.
 - [x] Complete section 7 with real provider callbacks and emailed reset codes. Enforce expiry, single use and attempt limits. Remove development shortcuts from the deployed flow. Test login, logout, recovery and expired links.
 - [x] Document server configuration and Supabase access policies. Verify browser keys cannot read password hashes, reset codes, private receipts or unrelated groups. Deploy the API with production origins and secrets and verify health checks.
+- [x] Shipped persisted per-group chat + dedicated Dashboard Chat tab, inline expense edit/delete, conversational `@AmbagAI` ledger assistant, redesigned Profile Settings modal (photo upload, privacy controls & account security), `/privacy` page, Cloudflare Worker deployment (`ambagup.devbased.workers.dev`), and security hardening (Socket.io auth, auth rate limits, `AUTH_SECRET` guard, Facebook OAuth removal) *(PRs #9–#15)*.
 
 ### Clark · Groups, expenses and settlement
 
@@ -86,12 +87,12 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 ### 4. Database Integration (Marnol and Clark)
 - [x] Connect Supabase in `backend/src/repositories/userRepository.ts`
 - [x] Design & migrate schemas for `users`, `password_resets`, `rooms`, `room_members`, `messages`, `expenses`, `payments`, `polls`
-- [ ] Persist trip rooms, chat history, and Money Pot balances across restarts
+- [x] Persist trip rooms, chat history, and Money Pot balances across restarts *(persisted Supabase rooms, expenses & per-group chat merged in PR #9–#15)*
 
 ### 5. Real-Time Messenger-Style Trip Room (`/room/[id]`)
 - [ ] Dedicated Trip Room page with pinned animated **Money Pot** HUD at the top
 - [ ] Real-time group chat wired to `backend` Socket.io (`join_room`, `send_message`, typing indicators, emoji reactions)
-- [ ] Create Room & Join via Invite Code / QR Link wired to backend
+- [x] Create Room & Join via Invite Code / QR Link wired to backend *(`/api/rooms`, `/api/groups`, `/api/rooms/join`)*
 - [ ] Interactive **Expense Cards** posted directly inside the chat stream
 - [x] **Resibo (Payment Proof)** image upload & treasurer **Verify** button
 - [ ] Built-in **Quick Group Polls** inside chat
@@ -106,7 +107,7 @@ The dashboard reads Supabase memberships, expenses and verified payments. Use `/
 - [ ] Barkada reliability badges (*Early Bird Payer*, *Treasurer MVP*, *100% Settled*)
 
 ### 7. Production Auth & Email
-- [ ] Connect real Google, Discord, and Facebook OAuth Client IDs *(Google live; Discord & Facebook PKCE/profile sync implemented — pending Client IDs/Secrets in Supabase Dashboard)*
+- [x] Connect real Google & Discord OAuth *(Google live; Discord PKCE/profile sync implemented; Facebook OAuth removed and auth hardened in PR #15)*
 - [x] Wire SMTP / Resend / Brevo email delivery for Forgot Password 6-digit codes (and disable `devResetCode`)
 
 ### 8. Gemini (`gemini-3-flash-preview`) AI Features

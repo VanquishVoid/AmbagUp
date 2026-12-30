@@ -411,11 +411,11 @@ ${params.message}
 
 Extraction rules:
 1. Classify intent: "expense" (someone paid for a shared purchase), "payment" (someone paid/repaid another member), "debt" (someone owes money), or "unknown".
-2. Identify payerName: if message uses "I" / "me" / "ako", set payerName to "${params.senderName}". If ambiguous (e.g. "We spent..."), set payerName to null and add "payerName" to uncertainFields.
-3. Extract numeric amount ONLY if stated; otherwise null.
+2. Identify payerName: if message uses "I" / "me" / "ako" / "ko" ("nagbayad ako", "binayaran ko"), set payerName to "${params.senderName}". If ambiguous (e.g. "We spent..."), set payerName to null and add "payerName" to uncertainFields.
+3. Extract numeric amount ONLY if stated (understand Filipino shorthand: "1.5k" = 1500, "2k" = 2000, "5h" = 500, "P500" / "₱500" = 500); otherwise null.
 4. Extract a concise description (e.g. "Lunch", "Transportation", "Groceries").
-5. Extract date in YYYY-MM-DD ONLY if explicitly referenced (e.g. "yesterday", "Dec 18"); otherwise null.
-6. Set currency to "PHP" if pesos / ₱ / php / "p" in Filipino context is indicated; 3-letter ISO code if another currency is stated; otherwise null.
+5. Extract date in YYYY-MM-DD ONLY if explicitly referenced (e.g. "yesterday" / "kahapon", "Dec 18"); otherwise null.
+6. Set currency to "PHP" if pesos / ₱ / php / "p" / Tagalog context ("pesos", "piso", "nagbayad", "ambag") is indicated; 3-letter ISO code if another currency is stated; otherwise null.
 7. Never invent missing fields. Flag ambiguous or missing fields in uncertainFields and add helpful warnings.`;
 
   const rawText = await invoker({
@@ -979,4 +979,139 @@ ${JSON.stringify(verifiedFacts, null, 2)}`;
       aiNotice: notice,
     };
   }
+}
+
+export interface GroupAssistantResult {
+  reply: string;
+  containsExpense: boolean;
+  expenseDraft: ParsedChatExpenseData | null;
+  model: string;
+}
+
+const ASSISTANT_RESPONSE_SCHEMA: Record<string, unknown> = {
+  type: Type.OBJECT,
+  properties: {
+    reply: { type: Type.STRING },
+    containsExpense: { type: Type.BOOLEAN },
+    expense: {
+      type: Type.OBJECT,
+      nullable: true,
+      properties: {
+        intent: { type: Type.STRING, enum: ["expense", "payment", "debt", "unknown"] },
+        payerName: { type: Type.STRING, nullable: true },
+        amount: { type: Type.NUMBER, nullable: true },
+        description: { type: Type.STRING, nullable: true },
+        date: { type: Type.STRING, nullable: true },
+        currency: { type: Type.STRING, nullable: true },
+        category: { type: Type.STRING, nullable: true },
+        confidence: { type: Type.STRING, enum: ["high", "medium", "low"] },
+        uncertainFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+        warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+      },
+    },
+  },
+  required: ["reply", "containsExpense"],
+};
+
+export async function askGroupAssistantWithGemini(params: {
+  roomId: string;
+  message: string;
+  senderName: string;
+  summary: GroupFinancialSummary;
+  recentMessages?: Array<{ senderName: string; text: string; type?: string }>;
+  invoker?: TextModelInvoker;
+}): Promise<GroupAssistantResult> {
+  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const invoker = params.invoker ?? defaultTextInvoker;
+  const today = new Date().toISOString().slice(0, 10);
+
+  const ledgerFacts = {
+    groupName: params.summary.roomName,
+    currency: params.summary.currency,
+    overview: params.summary.overview,
+    members: params.summary.members.map((m) => ({
+      name: m.name,
+      role: m.role,
+      paid: m.totalPaid,
+      owed: m.totalOwed,
+      approvedPayments: m.totalApprovedPayments,
+      pendingRepayments: m.pendingRepayments,
+      outstandingBalance: m.outstandingBalance,
+      status: m.paymentStatus,
+    })),
+    recentExpenses: params.summary.recentExpenses.slice(0, 10).map((e) => ({
+      title: e.title,
+      payer: e.payerName,
+      amount: e.amount,
+      date: e.date,
+    })),
+  };
+
+  const recentChat = (params.recentMessages ?? [])
+    .slice(-12)
+    .map((m) => `${m.senderName}: ${m.text}`)
+    .join("\n");
+
+  const prompt = `You are AmbagAI, the smart, friendly AI assistant inside an AmbagUp group expense chat (supporting English, Tagalog, and Taglish).
+Today is ${today}. The user messaging you is "${params.senderName}".
+
+VERIFIED SUPABASE GROUP LEDGER (authoritative financial truth):
+${JSON.stringify(ledgerFacts, null, 2)}
+
+RECENT GROUP CHAT HISTORY:
+${recentChat || "(No prior messages yet)"}
+
+USER MESSAGE:
+"""
+${params.message}
+"""
+
+INSTRUCTIONS:
+1. Answer naturally, concisely (2-4 short sentences or short bullets), and accurately in the same language/tone (English or Taglish) as the user.
+2. STRICT ACCURACY: Whenever quoting group totals, member balances, expenses, or repayments, use ONLY the exact verified numbers from the JSON ledger above. Never invent or hallucinate expenses or balances. Format pesos with ₱.
+3. Understand Filipino/Taglish shorthand ("1.5k"=1500, "5h"=500, "nagbayad ako"/"binayaran ko"=sender paid, "hati-hati"/"ambag"=equal split, "utang"=owes).
+4. If the user asks a math/split question (e.g. "split 1,250 for 5 people"), calculate it accurately and clearly state it's a calculation, not saved yet.
+5. Set containsExpense=true ONLY if the user is reporting a real expense, payment, or debt to log (e.g. "I paid 500 for lunch", "nagbayad ako 1.5k sa van"). When containsExpense=true:
+   - Populate the "expense" object accurately (never invent missing fields; use null if missing).
+   - In "reply", summarize what you drafted and remind the user to review and click Confirm Expense below (never say it is already saved).
+6. When the user is just asking a question, greeting, or chatting (e.g. "who owes what?", "magkano total?", "hi"), set containsExpense=false and expense=null.
+7. Plain text only in "reply" (no markdown code fences).`;
+
+  const rawText = await invoker({
+    prompt,
+    model,
+    schema: ASSISTANT_RESPONSE_SCHEMA,
+    jsonMode: true,
+  });
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "")
+    );
+  } catch {
+    throw new InvalidGeminiResponseError("AI assistant returned invalid JSON.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new InvalidGeminiResponseError("AI assistant returned an invalid JSON payload.");
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const reply = cleanStr(obj.reply, 1500);
+  if (!reply) {
+    throw new InvalidGeminiResponseError("AI assistant returned an empty reply.");
+  }
+
+  const containsExpense = obj.containsExpense === true && Boolean(obj.expense && typeof obj.expense === "object");
+  let expenseDraft: ParsedChatExpenseData | null = null;
+  if (containsExpense && obj.expense) {
+    expenseDraft = validateParsedChatResponse(obj.expense, params.senderName);
+  }
+
+  return {
+    reply,
+    containsExpense: Boolean(expenseDraft),
+    expenseDraft,
+    model,
+  };
 }

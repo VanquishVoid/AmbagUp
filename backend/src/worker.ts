@@ -39,13 +39,93 @@ interface SessionPayload {
   exp: number;
 }
 
+interface PrivacySettings {
+  profileVisibility: "members" | "restricted";
+  hideEmail: boolean;
+  showAvatar: boolean;
+  showActivityStats: boolean;
+}
+
+const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
+  profileVisibility: "members",
+  hideEmail: true,
+  showAvatar: true,
+  showActivityStats: true,
+};
+
+function normalizePrivacySettings(
+  input?: Partial<PrivacySettings> | Record<string, unknown> | null,
+  base: PrivacySettings = DEFAULT_PRIVACY_SETTINGS
+): PrivacySettings {
+  const src = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const vis = src.profileVisibility;
+  return {
+    profileVisibility: vis === "restricted" || vis === "members" ? vis : base.profileVisibility,
+    hideEmail: typeof src.hideEmail === "boolean" ? src.hideEmail : base.hideEmail,
+    showAvatar: typeof src.showAvatar === "boolean" ? src.showAvatar : base.showAvatar,
+    showActivityStats:
+      typeof src.showActivityStats === "boolean" ? src.showActivityStats : base.showActivityStats,
+  };
+}
+
+function validateAvatarUrl(
+  value: unknown
+): { valid: true; value: string | null } | { valid: false; error: string } {
+  if (value === null || value === "") return { valid: true, value: null };
+  if (typeof value !== "string") return { valid: false, error: "Invalid profile picture format." };
+  const trimmed = value.trim();
+  if (!trimmed) return { valid: true, value: null };
+  if (trimmed.startsWith("data:")) {
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+      return { valid: false, error: "Profile picture must be a valid JPG, PNG, or WebP image." };
+    }
+    if (trimmed.length > 350_000) {
+      return { valid: false, error: "Profile picture is too large. Please choose a smaller image." };
+    }
+    return { valid: true, value: trimmed };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || trimmed.length > 2048) {
+      return { valid: false, error: "Profile picture URL must use HTTPS." };
+    }
+    return { valid: true, value: trimmed };
+  } catch {
+    return { valid: false, error: "Invalid profile picture URL." };
+  }
+}
+
+function validateStrongPassword(
+  password: unknown,
+  confirmPassword?: unknown
+): { valid: boolean; error?: string; code?: string } {
+  if (typeof password !== "string" || password.length < 8) {
+    return { valid: false, code: "WEAK_PASSWORD", error: "Password must be at least 8 characters long." };
+  }
+  if (password.length > 128) {
+    return { valid: false, code: "WEAK_PASSWORD", error: "Password must be 128 characters or fewer." };
+  }
+  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+    return {
+      valid: false,
+      code: "WEAK_PASSWORD",
+      error: "Password must include an uppercase letter, a lowercase letter, and a number.",
+    };
+  }
+  if (confirmPassword !== undefined && password !== confirmPassword) {
+    return { valid: false, code: "PASSWORD_MISMATCH", error: "Passwords do not match." };
+  }
+  return { valid: true };
+}
+
 interface DbUserRow {
   id: string;
   email: string;
   name: string;
   avatar_color: string;
   avatar_url?: string | null;
-  provider: "local" | "google" | "discord" | "facebook";
+  privacy_settings?: Partial<PrivacySettings> | null;
+  provider: "local" | "google" | "discord";
   password_hash: string | null;
   created_at: string;
 }
@@ -226,8 +306,18 @@ function verifyPassword(password: string, storedHash: string): boolean {
   return derived.length === keyBuf.length && crypto.timingSafeEqual(derived, keyBuf);
 }
 
+const DEV_FALLBACK_AUTH_SECRET = "ambagup-dev-secret-change-in-production";
+
+function resolveWorkerAuthSecret(env: WorkerEnv): string {
+  const configured = env.AUTH_SECRET?.trim();
+  if (!configured || configured.length < 16 || configured === DEV_FALLBACK_AUTH_SECRET) {
+    throw new Error("AUTH_SECRET is not configured properly on Worker.");
+  }
+  return configured;
+}
+
 function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttl = 604800): string {
-  const secret = env.AUTH_SECRET!.trim();
+  const secret = resolveWorkerAuthSecret(env);
   const full: SessionPayload = { ...payload, exp: Math.floor(Date.now() / 1000) + ttl };
   const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const b = Buffer.from(JSON.stringify(full)).toString("base64url");
@@ -236,7 +326,12 @@ function signToken(env: WorkerEnv, payload: Omit<SessionPayload, "exp">, ttl = 6
 }
 
 function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
-  const secret = env.AUTH_SECRET!.trim();
+  let secret: string;
+  try {
+    secret = resolveWorkerAuthSecret(env);
+  } catch {
+    return null;
+  }
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [h, b, s] = parts;
@@ -253,16 +348,26 @@ function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
 }
 
 function toSafeUser(row: DbUserRow) {
-  return { id: row.id, email: row.email, name: row.name, avatarColor: row.avatar_color, avatarUrl: row.avatar_url ?? null, provider: row.provider, createdAt: row.created_at };
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    avatarColor: row.avatar_color,
+    avatarUrl: row.avatar_url ?? null,
+    privacySettings: normalizePrivacySettings(row.privacy_settings),
+    hasPassword: Boolean(row.password_hash),
+    provider: row.provider,
+    createdAt: row.created_at,
+  };
 }
 
 async function findUserById(cfg: { url: string; secret: string }, id: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
 async function findUserByEmail(cfg: { url: string; secret: string }, email: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
@@ -453,18 +558,16 @@ function parseJsonSafe(rawText: string): unknown {
   }
 }
 
-type OAuthProvider = "google" | "discord" | "facebook";
-const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord", "facebook"];
+type OAuthProvider = "google" | "discord";
+const SUPPORTED_OAUTH_PROVIDERS: readonly OAuthProvider[] = ["google", "discord"];
 const OAUTH_META: Record<OAuthProvider, { label: string; color: string; scopes?: string }> = {
   google: { label: "Google", color: "#ceff00" },
   discord: { label: "Discord", color: "#5865f2", scopes: "identify email" },
-  facebook: { label: "Facebook", color: "#1877f2", scopes: "email public_profile" },
 };
 const PROVIDER_LABELS: Record<string, string> = {
   local: "Email & Password",
   google: "Google",
   discord: "Discord",
-  facebook: "Facebook",
 };
 
 function sanitizeHttpsUrl(raw: unknown): string | null {
@@ -481,12 +584,11 @@ function sanitizeHttpsUrl(raw: unknown): string | null {
 
 async function getEnabledOAuthProviders(url: string, pubKey: string): Promise<Record<OAuthProvider, boolean>> {
   const res = await fetch(`${url}/auth/v1/settings`, { headers: { apikey: pubKey }, signal: AbortSignal.timeout(6000) });
-  if (!res.ok) return { google: false, discord: false, facebook: false };
+  if (!res.ok) return { google: false, discord: false };
   const ext = ((await res.json()) as { external?: Record<string, boolean> }).external ?? {};
   return {
     google: ext.google === true,
     discord: ext.discord === true,
-    facebook: ext.facebook === true,
   };
 }
 
@@ -595,8 +697,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
   if (method === "GET" && path === "/api/auth/providers") {
     const providers =
       cfg && cfg.pub
-        ? await getEnabledOAuthProviders(cfg.url, cfg.pub).catch(() => ({ google: false, discord: false, facebook: false }))
-        : { google: false, discord: false, facebook: false };
+        ? await getEnabledOAuthProviders(cfg.url, cfg.pub).catch(() => ({ google: false, discord: false }))
+        : { google: false, discord: false };
     return json(providers, 200, { "Cache-Control": "private, max-age=60" });
   }
 
@@ -604,7 +706,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     return json({ success: true, message: "Signed out." });
   }
 
-  const oauthMatch = method === "POST" ? path.match(/^\/api\/auth\/(?:(google)|oauth\/(google|discord|facebook))$/) : null;
+  const oauthMatch = method === "POST" ? path.match(/^\/api\/auth\/(?:(google)|oauth\/(google|discord))$/) : null;
   if (oauthMatch) {
     const provider = (oauthMatch[1] || oauthMatch[2]) as OAuthProvider;
     const meta = OAUTH_META[provider];
@@ -731,6 +833,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
   if (method === "POST" && path === "/api/auth/register") {
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const ip = request.headers.get("CF-Connecting-IP") || "anon";
+    const ra = checkRate(`register:${ip}`, 10);
+    if (ra !== null) return json({ error: "Too many registration attempts. Please wait a few minutes.", code: "RATE_LIMIT_EXCEEDED" }, 429, { "Retry-After": String(ra) });
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
@@ -751,6 +856,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
   if (method === "POST" && path === "/api/auth/login") {
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const ip = request.headers.get("CF-Connecting-IP") || "anon";
+    const ra = checkRate(`login:${ip}`, 20);
+    if (ra !== null) return json({ error: "Too many login attempts. Please wait a few minutes.", code: "RATE_LIMIT_EXCEEDED" }, 429, { "Retry-After": String(ra) });
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
@@ -764,6 +872,83 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!cfg) return json({ error: "Account service unavailable." }, 503);
     const user = await authenticate(request, env, cfg);
     return user ? json({ user: toSafeUser(user) }) : json({ error: "Invalid or expired session token." }, 401);
+  }
+
+  if (method === "PATCH" && path === "/api/auth/me") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const user = await authenticate(request, env, cfg);
+    if (!user) return json({ error: "Invalid or expired session token." }, 401);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const patch: Record<string, unknown> = {};
+    if (body.name !== undefined) {
+      const cleanName = typeof body.name === "string" ? body.name.trim().slice(0, 40) : "";
+      if (!cleanName) return json({ error: "Display name cannot be empty." }, 400);
+      patch.name = cleanName;
+    }
+    if (body.avatarColor !== undefined) {
+      const cleanColor = typeof body.avatarColor === "string" ? body.avatarColor.trim() : "";
+      if (!/^#[0-9a-fA-F]{6}$/.test(cleanColor)) return json({ error: "Please select a valid avatar color." }, 400);
+      patch.avatar_color = cleanColor;
+    }
+    if (body.avatarUrl !== undefined) {
+      const check = validateAvatarUrl(body.avatarUrl);
+      if (!check.valid) return json({ error: check.error }, 400);
+      patch.avatar_url = check.value;
+    }
+    if (body.privacySettings !== undefined) {
+      if (!body.privacySettings || typeof body.privacySettings !== "object" || Array.isArray(body.privacySettings)) {
+        return json({ error: "Invalid privacy settings payload." }, 400);
+      }
+      const p = body.privacySettings as Record<string, unknown>;
+      if (p.profileVisibility !== undefined && p.profileVisibility !== "members" && p.profileVisibility !== "restricted") {
+        return json({ error: "Invalid profile visibility option." }, 400);
+      }
+      patch.privacy_settings = normalizePrivacySettings(p, normalizePrivacySettings(user.privacy_settings));
+    }
+    let updated = user;
+    if (Object.keys(patch).length > 0) {
+      const upd = await sbRest<DbUserRow[]>(
+        cfg,
+        `users?id=eq.${encodeURIComponent(user.id)}&select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at`,
+        { method: "PATCH", prefer: "return=representation", body: patch }
+      );
+      if (!upd.ok || !upd.data?.[0]) return json({ error: "Could not update profile." }, 500);
+      updated = upd.data[0];
+    }
+    const safe = toSafeUser(updated);
+    return json({
+      success: true,
+      user: safe,
+      token: signToken(env, { sub: updated.id, email: updated.email, name: updated.name, avatarColor: updated.avatar_color, provider: updated.provider }),
+    });
+  }
+
+  if (method === "POST" && path === "/api/auth/change-password") {
+    if (!cfg) return json({ error: "Account service unavailable." }, 503);
+    const ip = request.headers.get("CF-Connecting-IP") || "anon";
+    const ra = checkRate(`changepw:${ip}`, 10);
+    if (ra !== null) return json({ error: "Too many password change attempts. Please wait a few minutes.", code: "RATE_LIMIT_EXCEEDED" }, 429, { "Retry-After": String(ra) });
+    const user = await authenticate(request, env, cfg);
+    if (!user) return json({ error: "Invalid or expired session token." }, 401);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!user.password_hash) {
+      return json({ error: "Your account signs in with a social provider. Use password recovery to set a backup password.", code: "OAUTH_ACCOUNT_NO_PASSWORD" }, 400);
+    }
+    if (typeof body.currentPassword !== "string" || !verifyPassword(body.currentPassword, user.password_hash)) {
+      return json({ error: "Current password is incorrect.", code: "INVALID_CURRENT_PASSWORD" }, 401);
+    }
+    const check = validateStrongPassword(body.newPassword, body.confirmPassword);
+    if (!check.valid) return json({ error: check.error, code: check.code }, 400);
+    if (verifyPassword(String(body.newPassword), user.password_hash)) {
+      return json({ error: "New password must be different from your current password." }, 400);
+    }
+    const upd = await sbRest<DbUserRow[]>(
+      cfg,
+      `users?id=eq.${encodeURIComponent(user.id)}&select=id`,
+      { method: "PATCH", prefer: "return=representation", body: { password_hash: hashPassword(String(body.newPassword)) } }
+    );
+    if (!upd.ok || !upd.data?.[0]) return json({ error: "Could not update password." }, 500);
+    return json({ success: true, message: "Password updated successfully." });
   }
 
   // Password Recovery routes
@@ -927,8 +1112,9 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const user = await authenticate(request, env, cfg);
     if (!user) return json({ error: "Sign in to view your groups." }, 401);
     try {
-      const mem = await sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&user_id=eq.${encodeURIComponent(user.id)}`);
+      const mem = await sbRest<Array<{ room_id: string; role: string }>>(cfg, `room_members?select=room_id,role&user_id=eq.${encodeURIComponent(user.id)}`);
       if (!mem.ok || !mem.data) throw new Error();
+      const roleByRoom = new Map(mem.data.map((m) => [m.room_id, m.role]));
       const ids = mem.data.map((m) => m.room_id);
       if (!ids.length) return json({ name: user.name, groups: [] });
 
@@ -936,7 +1122,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       const [roomsRes, membersRes, expensesRes, paymentsRes] = await Promise.all([
         sbRest<Array<{ id: string; name: string; biome: string; invite_code: string | null; target_amount: number }>>(cfg, `rooms?select=id,name,biome,invite_code,target_amount&id=${encodeURIComponent(inFilter)}&order=updated_at.desc`),
         sbRest<Array<{ room_id: string }>>(cfg, `room_members?select=room_id&room_id=${encodeURIComponent(inFilter)}`),
-        sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; splits: unknown; paid_by: string | null; created_at: string }>>(cfg, `expenses?select=id,room_id,title,total_amount,splits,paid_by,created_at&room_id=${encodeURIComponent(inFilter)}&order=created_at.desc`),
+        sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; splits: unknown; paid_by: string | null; created_by: string | null; expense_date: string | null; created_at: string }>>(cfg, `expenses?select=id,room_id,title,total_amount,splits,paid_by,created_by,expense_date,created_at&room_id=${encodeURIComponent(inFilter)}&order=created_at.desc`),
         sbRest<Array<{ room_id: string; expense_id: string | null; user_id: string; amount: number; status: string }>>(cfg, `payments?select=room_id,expense_id,user_id,amount,status&room_id=${encodeURIComponent(inFilter)}`),
       ]);
       if (!roomsRes.ok || !membersRes.ok || !expensesRes.ok || !paymentsRes.ok) throw new Error();
@@ -954,6 +1140,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
         name: user.name,
         groups: (roomsRes.data ?? []).map((room) => {
           const entries = roomExp.get(room.id) ?? [];
+          const role = roleByRoom.get(room.id) ?? "member";
+          const isManager = role === "owner" || role === "treasurer";
           return {
             id: room.id,
             name: room.name,
@@ -963,7 +1151,14 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
             target_amount: Number(room.target_amount ?? 0),
             members: roomMem.get(room.id)?.length ?? 0,
             balance: computeBalance(user.id, entries, roomPay.get(room.id) ?? []),
-            expenses: entries.map((item) => ({ id: item.id, title: item.title, amount: Number(item.total_amount), date: item.created_at, mine: item.paid_by === user.id })),
+            expenses: entries.map((item) => ({
+              id: item.id,
+              title: item.title,
+              amount: Number(item.total_amount),
+              date: item.expense_date || item.created_at,
+              mine: item.paid_by === user.id,
+              canEdit: isManager || item.paid_by === user.id || item.created_by === user.id,
+            })),
           };
         }),
       });
@@ -1167,6 +1362,157 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!created) return apiError(500, "EXPENSE_CREATE_FAILED", "Could not save the expense.");
     await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(roomId)}`, { method: "PATCH", body: { updated_at: confirmedAt } });
     return json({ success: true, expense: { id: created.id, roomId: created.room_id, title: created.title, amount: Number(created.total_amount), date: created.created_at, mine: true } }, 201);
+  }
+
+  // PATCH /api/expenses/:id & DELETE /api/expenses/:id
+  const expenseItemMatch = path.match(/^\/api\/expenses\/([^/]+)$/);
+  if (expenseItemMatch && (method === "PATCH" || method === "DELETE")) {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database is not configured.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required. Please sign in.");
+
+    const expenseId = decodeURIComponent(expenseItemMatch[1]);
+    const expRes = await sbRest<Array<{ id: string; room_id: string; created_by: string | null; paid_by: string | null; title: string; total_amount: number; splits: unknown; expense_date: string | null }>>(
+      cfg,
+      `expenses?select=id,room_id,created_by,paid_by,title,total_amount,splits,expense_date&id=eq.${encodeURIComponent(expenseId)}&limit=1`
+    );
+    const existing = expRes.ok ? expRes.data?.[0] : null;
+    if (!existing) return apiError(404, "EXPENSE_NOT_FOUND", "Expense not found.");
+
+    const access = await getRoomAccess(cfg, user.id, existing.room_id);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    const canManage = existing.paid_by === user.id || existing.created_by === user.id || access.role === "owner" || access.role === "treasurer";
+    if (!canManage) return apiError(403, "FORBIDDEN_EXPENSE_ACTION", "Only the payer, creator, or group treasurer/owner can modify this expense.");
+
+    if (method === "DELETE") {
+      const verRes = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&expense_id=eq.${encodeURIComponent(expenseId)}&status=eq.verified&limit=1`);
+      if (verRes.ok && verRes.data?.length) {
+        return apiError(409, "EXPENSE_HAS_VERIFIED_PAYMENTS", "This expense already has approved repayments and cannot be deleted.");
+      }
+      const del = await sbRest(cfg, `expenses?id=eq.${encodeURIComponent(expenseId)}`, { method: "DELETE" });
+      if (!del.ok) return apiError(500, "EXPENSE_DELETE_FAILED", "Could not delete the expense.");
+      await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(existing.room_id)}`, { method: "PATCH", body: { updated_at: new Date().toISOString() } });
+      return json({ success: true, deletedId: expenseId, roomId: existing.room_id });
+    }
+
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const nextTitle = typeof body.title === "string" ? body.title.trim().slice(0, 160) : existing.title;
+    const parsedTotal = body.totalAmount !== undefined ? Number(body.totalAmount) : Number(existing.total_amount);
+    if (!nextTitle) return apiError(400, "MISSING_TITLE", "Expense title cannot be empty.");
+    if (!Number.isFinite(parsedTotal) || parsedTotal <= 0) return apiError(400, "INVALID_AMOUNT", "Expense amount must be greater than 0.");
+
+    const roundedTotal = Math.round((parsedTotal + Number.EPSILON) * 100) / 100;
+    const nextDate = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim()) ? body.date.trim() : existing.expense_date;
+    let memberIds = existing.splits && typeof existing.splits === "object" && !Array.isArray(existing.splits)
+      ? Object.keys(existing.splits as Record<string, unknown>)
+      : [];
+    if (!memberIds.length) {
+      const memRes = await sbRest<Array<{ user_id: string }>>(cfg, `room_members?select=user_id&room_id=eq.${encodeURIComponent(existing.room_id)}`);
+      memberIds = (memRes.data ?? []).map((r) => r.user_id);
+      if (!memberIds.includes(user.id)) memberIds.push(user.id);
+    }
+
+    const upd = await sbRest<Array<{ id: string; room_id: string; title: string; total_amount: number; paid_by: string | null; expense_date: string | null; created_at: string }>>(
+      cfg,
+      `expenses?id=eq.${encodeURIComponent(expenseId)}&select=id,room_id,title,total_amount,paid_by,expense_date,created_at`,
+      {
+        method: "PATCH",
+        prefer: "return=representation",
+        body: { title: nextTitle, total_amount: roundedTotal, expense_date: nextDate, splits: buildEqualSplits(memberIds, roundedTotal) },
+      }
+    );
+    const updated = upd.ok ? upd.data?.[0] : null;
+    if (!updated) return apiError(500, "EXPENSE_UPDATE_FAILED", "Could not update the expense.");
+    await sbRest(cfg, `rooms?id=eq.${encodeURIComponent(existing.room_id)}`, { method: "PATCH", body: { updated_at: new Date().toISOString() } });
+    return json({ success: true, expense: { id: updated.id, roomId: updated.room_id, title: updated.title, amount: Number(updated.total_amount), date: updated.expense_date || updated.created_at, mine: updated.paid_by === user.id } });
+  }
+
+  // Group Chat Messages routes
+  if (method === "GET" && path === "/api/messages") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const roomId = (url.searchParams.get("roomId") || "").trim();
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const msgRes = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+      cfg,
+      `messages?select=id,room_id,sender_id,sender_name,text,type,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.asc&limit=100`
+    );
+    if (!msgRes.ok) return apiError(503, "DB_UNAVAILABLE", "Could not load group messages.");
+    return json({
+      success: true,
+      messages: (msgRes.data ?? []).map((m) => ({
+        id: m.id,
+        roomId: m.room_id,
+        senderId: m.sender_id,
+        senderName: m.sender_name || "Member",
+        text: m.text,
+        type: m.type || "chat",
+        createdAt: m.created_at,
+        mine: m.sender_id === user.id,
+      })),
+    });
+  }
+
+  if (method === "POST" && path === "/api/messages") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!text || text.length > 1000) return apiError(400, "INVALID_MESSAGE", "Enter a message between 1 and 1,000 characters.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const ins = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+      cfg,
+      "messages?select=id,room_id,sender_id,sender_name,text,type,created_at",
+      {
+        method: "POST",
+        prefer: "return=representation",
+        body: { room_id: roomId, sender_id: user.id, sender_name: user.name, text, type: "chat", metadata: {} },
+      }
+    );
+    const created = ins.ok ? ins.data?.[0] : null;
+    if (!created) return apiError(500, "MESSAGE_CREATE_FAILED", "Could not send message.");
+    return json({
+      success: true,
+      message: {
+        id: created.id,
+        roomId: created.room_id,
+        senderId: created.sender_id,
+        senderName: created.sender_name || user.name,
+        text: created.text,
+        type: created.type || "chat",
+        createdAt: created.created_at,
+        mine: true,
+      },
+    }, 201);
+  }
+
+  const msgDelMatch = method === "DELETE" ? path.match(/^\/api\/messages\/([^/]+)$/) : null;
+  if (msgDelMatch) {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const msgId = decodeURIComponent(msgDelMatch[1]);
+    const existingRes = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null }>>(
+      cfg,
+      `messages?select=id,room_id,sender_id&id=eq.${encodeURIComponent(msgId)}&limit=1`
+    );
+    const existing = existingRes.ok ? existingRes.data?.[0] : null;
+    if (!existing) return apiError(404, "MESSAGE_NOT_FOUND", "Message not found.");
+    const access = await getRoomAccess(cfg, user.id, existing.room_id);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    if (existing.sender_id !== user.id && access.role !== "owner" && access.role !== "treasurer") {
+      return apiError(403, "FORBIDDEN", "You can only delete your own messages.");
+    }
+    const del = await sbRest(cfg, `messages?id=eq.${encodeURIComponent(msgId)}`, { method: "DELETE" });
+    if (!del.ok) return apiError(500, "MESSAGE_DELETE_FAILED", "Could not delete message.");
+    return json({ success: true, deletedId: msgId });
   }
 
   // Payments & Treasurer Approval routes
@@ -1457,6 +1803,100 @@ Return JSON with intent (expense/payment/debt/unknown), payerName (use "${user.n
     return json({ success: true, data: computed, meta: { source: "supabase_verified", role: access.role ?? "member" } });
   }
 
+  if (method === "POST" && path === "/api/ai/chat-assistant") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.", { canRetry: true, canUseManualEntry: true });
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const rawMessage = typeof body.message === "string" ? body.message.trim() : "";
+    const skipSaveUserMessage = body.skipSaveUserMessage === true;
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!rawMessage || rawMessage.length > 1000) return apiError(400, "INVALID_MESSAGE", "Enter a message between 1 and 1,000 characters.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const [roomRes, memRes, expRes, payRes, recentRes] = await Promise.all([
+      sbRest<Array<{ id: string; name: string }>>(cfg, `rooms?select=id,name&id=eq.${encodeURIComponent(roomId)}&limit=1`),
+      sbRest<Array<{ user_id: string; role: string }>>(cfg, `room_members?select=user_id,role&room_id=eq.${encodeURIComponent(roomId)}`),
+      sbRest<Array<{ id: string; title: string; total_amount: number; paid_by: string | null; splits: unknown; created_at: string; expense_date: string | null; category: string | null; confirmed_by: string | null; confirmed_at: string | null }>>(cfg, `expenses?select=id,title,total_amount,paid_by,splits,created_at,expense_date,category,confirmed_by,confirmed_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`),
+      sbRest<Array<{ id: string; expense_id: string | null; user_id: string | null; amount: number; status: string; created_at: string }>>(cfg, `payments?select=id,expense_id,user_id,amount,status,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`),
+      sbRest<Array<{ sender_name: string; text: string }>>(cfg, `messages?select=sender_name,text&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc&limit=12`),
+    ]);
+    const room = roomRes.ok ? roomRes.data?.[0] : null;
+    if (!room) return apiError(404, "ROOM_NOT_FOUND", "Group not found.");
+
+    const uids = Array.from(new Set([...(memRes.data ?? []).map((m) => m.user_id), ...(expRes.data ?? []).map((e) => e.paid_by).filter((v): v is string => Boolean(v))]));
+    let names = new Map<string, string>();
+    if (uids.length > 0) {
+      const inF = `in.(${uids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
+      const uRes = await sbRest<Array<{ id: string; name: string }>>(cfg, `users?select=id,name&id=${encodeURIComponent(inF)}`);
+      if (uRes.ok && uRes.data) names = new Map(uRes.data.map((u) => [u.id, u.name]));
+    }
+    const roleMap = new Map((memRes.data ?? []).map((m) => [m.user_id, m.role || "member"]));
+    const computed = computeGroupFinancialSummary({
+      roomId: room.id,
+      roomName: room.name,
+      members: uids.map((uid) => ({ userId: uid, name: names.get(uid) || "Member", role: roleMap.get(uid) || "member" })),
+      expenses: (expRes.data ?? []).map((e) => ({ ...e, total_amount: Number(e.total_amount) })),
+      payments: (payRes.data ?? []).map((p) => ({ ...p, amount: Number(p.amount) })),
+    });
+
+    let userMessage: Record<string, unknown> | null = null;
+    if (!skipSaveUserMessage) {
+      const insU = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+        cfg,
+        "messages?select=id,room_id,sender_id,sender_name,text,type,created_at",
+        { method: "POST", prefer: "return=representation", body: { room_id: roomId, sender_id: user.id, sender_name: user.name, text: rawMessage, type: "chat", metadata: {} } }
+      );
+      const uRow = insU.ok ? insU.data?.[0] : null;
+      if (uRow) userMessage = { id: uRow.id, roomId: uRow.room_id, senderId: uRow.sender_id, senderName: uRow.sender_name, text: uRow.text, type: uRow.type, createdAt: uRow.created_at, mine: true };
+    }
+
+    const recentText = [...(recentRes.data ?? [])].reverse().map((m) => `${m.sender_name}: ${m.text}`).join("\n");
+    const assistantSchema = {
+      type: "OBJECT",
+      properties: {
+        reply: { type: "STRING" },
+        containsExpense: { type: "BOOLEAN" },
+        expense: { ...CHAT_SCHEMA, nullable: true },
+      },
+      required: ["reply", "containsExpense"],
+    };
+    const prompt = `You are AmbagAI, the smart, friendly AI assistant inside AmbagUp group chat (English/Tagalog/Taglish). Today is ${new Date().toISOString().slice(0, 10)}. Sender: "${user.name}".
+VERIFIED SUPABASE LEDGER: ${JSON.stringify({ group: computed.roomName, overview: computed.overview, members: computed.members, recentExpenses: computed.recentExpenses.slice(0, 10) })}
+RECENT CHAT:
+${recentText || "(none)"}
+MESSAGE: """${rawMessage}"""
+Rules: Answer concisely (2-4 sentences) using ONLY exact ledger numbers (format PHP with ₱). Understand Taglish shorthand (1.5k=1500, 5h=500, nagbayad ako=sender paid). Set containsExpense=true ONLY when reporting a new expense/payment/debt to record, and remind user to review & confirm below. Plain text in reply.`;
+
+    try {
+      const { text, model } = await callGemini(env, [{ text: prompt }], { schema: assistantSchema, jsonMode: true });
+      const parsed = parseJsonSafe(text) as { reply?: unknown; containsExpense?: boolean; expense?: unknown };
+      const reply = typeof parsed?.reply === "string" && parsed.reply.trim() ? parsed.reply.trim().slice(0, 1500) : "";
+      if (!reply) return apiError(502, "INVALID_AI_RESPONSE", "AmbagAI returned an empty reply.", { canRetry: true, canUseManualEntry: true });
+      const expenseDraft = parsed.containsExpense && parsed.expense && typeof parsed.expense === "object"
+        ? validateParsedChatResponse(parsed.expense, user.name)
+        : null;
+
+      let aiMessage: Record<string, unknown> | null = null;
+      const insA = await sbRest<Array<{ id: string; room_id: string; sender_id: string | null; sender_name: string; text: string; type: string; created_at: string }>>(
+        cfg,
+        "messages?select=id,room_id,sender_id,sender_name,text,type,created_at",
+        { method: "POST", prefer: "return=representation", body: { room_id: roomId, sender_id: null, sender_name: "AmbagAI", text: reply, type: "ai", metadata: { model, containsExpense: Boolean(expenseDraft) } } }
+      );
+      const aRow = insA.ok ? insA.data?.[0] : null;
+      if (aRow) aiMessage = { id: aRow.id, roomId: aRow.room_id, senderId: null, senderName: "AmbagAI", text: aRow.text, type: "ai", createdAt: aRow.created_at, mine: false };
+
+      return json({ success: true, userMessage, aiMessage, reply, containsExpense: Boolean(expenseDraft), expenseDraft, meta: { model, source: "supabase_verified", requiresReview: Boolean(expenseDraft) } });
+    } catch (e: unknown) {
+      if (typeof e === "object" && e !== null && "status" in e && "code" in e && "message" in e) {
+        const err = e as { status: number; code: string; message: string };
+        return apiError(err.status, err.code, err.message, { canRetry: true, canUseManualEntry: true });
+      }
+      return apiError(502, "INVALID_AI_RESPONSE", "AmbagAI could not respond right now.", { canRetry: true, canUseManualEntry: true });
+    }
+  }
+
   return json({ error: "API route not found." }, 404);
 }
 
@@ -1464,7 +1904,11 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
-      return handleApi(request, env, url).catch(() => json({ error: "Service unavailable." }, 503));
+      try {
+        return await handleApi(request, env, url);
+      } catch {
+        return json({ error: "Service temporarily unavailable. Please try again." }, 503);
+      }
     }
     return env.ASSETS.fetch(request);
   },

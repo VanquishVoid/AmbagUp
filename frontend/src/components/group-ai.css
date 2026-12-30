@@ -44,6 +44,7 @@
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 16px;
+  background: var(--surface, var(--bg));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -198,6 +199,7 @@
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 12px;
+  background: var(--surface, var(--bg));
   display: flex;
   flex-direction: column;
   gap: 6px;

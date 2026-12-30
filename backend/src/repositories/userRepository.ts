@@ -10,11 +10,14 @@ import { supabaseAdmin } from "../lib/supabase";
 
 export type AuthProvider = "local" | "google" | "discord";
 
+export type ThemePreference = "light" | "dark" | "system";
+
 export interface PrivacySettings {
   profileVisibility: "members" | "restricted";
   hideEmail: boolean;
   showAvatar: boolean;
   showActivityStats: boolean;
+  themePreference?: ThemePreference;
 }
 
 export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
@@ -22,6 +25,7 @@ export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   hideEmail: true,
   showAvatar: true,
   showActivityStats: true,
+  themePreference: "system",
 };
 
 export function normalizePrivacySettings(
@@ -30,12 +34,17 @@ export function normalizePrivacySettings(
 ): PrivacySettings {
   const src = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   const vis = src.profileVisibility;
+  const theme = src.themePreference;
   return {
     profileVisibility: vis === "restricted" || vis === "members" ? vis : base.profileVisibility,
     hideEmail: typeof src.hideEmail === "boolean" ? src.hideEmail : base.hideEmail,
     showAvatar: typeof src.showAvatar === "boolean" ? src.showAvatar : base.showAvatar,
     showActivityStats:
       typeof src.showActivityStats === "boolean" ? src.showActivityStats : base.showActivityStats,
+    themePreference:
+      theme === "light" || theme === "dark" || theme === "system"
+        ? theme
+        : base.themePreference ?? "system",
   };
 }
 

@@ -1,20 +1,147 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3, Copy, Check, Pencil, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ArrowRight,
+  Plus,
+  Search,
+  Moon,
+  Sun,
+  LogOut,
+  X,
+  LayoutGrid,
+  ReceiptText,
+  Users,
+  Eye,
+  EyeOff,
+  ScanLine,
+  MessageSquareText,
+  ShieldCheck,
+  BarChart3,
+  Copy,
+  Check,
+  Pencil,
+  Trash2,
+  MoreHorizontal,
+  ChevronDown,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  QrCode,
+} from "lucide-react";
 import Wordmark from "@/components/Wordmark";
 import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
 import GroupAiChatPanel from "@/components/GroupAiChatPanel";
 import RepaymentsPanel from "@/components/RepaymentsPanel";
 import GroupSummaryPanel from "@/components/GroupSummaryPanel";
 import ProfileSettingsModal, { DEFAULT_PRIVACY_SETTINGS, ProfileData } from "@/components/ProfileSettingsModal";
+import { useTheme } from "@/components/ThemeProvider";
+import NotificationCenter, { NotificationItem } from "@/components/NotificationCenter";
+import {
+  ConfirmModal,
+  DashboardSkeleton,
+  ToastMessage,
+  ToastViewport,
+} from "@/components/FeedbackUI";
+import {
+  dropdownVariants,
+  EASE_STANDARD,
+  listItemVariants,
+  pageVariants,
+  staggerListVariants,
+  useCountUp,
+} from "@/lib/motion";
 import "@/components/landing.css";
 import "./dashboard.css";
+import "@/components/dashboard-interactions.css";
 
 type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean; canEdit?: boolean };
 type Group = { id: string; name: string; biome: string; inviteCode?: string | null; targetAmount?: number; members: number; balance: number | null; expenses: Expense[] };
 type Profile = ProfileData;
 type Account = { name: string; profile?: Profile; groups: Group[] };
+
+interface PaymentActivityItem {
+  id: string;
+  roomId: string;
+  roomName: string;
+  submittedByName: string;
+  recipientName: string | null;
+  amount: number;
+  paymentMethod: string | null;
+  referenceNumber: string | null;
+  status: string;
+  statusLabel: string;
+  rejectionReason: string | null;
+  canVerify?: boolean;
+  createdAt: string;
+}
+
+interface TimelineEntry {
+  id: string;
+  kind: "expense" | "payment";
+  title: string;
+  subtitle: string;
+  amount: number;
+  status: "pending" | "approved" | "rejected" | "completed";
+  statusText: string;
+  group: Group;
+  dateIso: string;
+  mine?: boolean;
+  referenceNumber?: string | null;
+  paymentMethod?: string | null;
+  recipientName?: string | null;
+  rejectionReason?: string | null;
+  canVerify?: boolean;
+}
+
+const AVATAR_SWATCHES = ["#C6FF00", "#38bdf8", "#fbbf24", "#4ade80", "#f472b6", "#a78bfa"];
+const STACK_INITIALS = ["M", "J", "K", "B", "S", "C", "A", "R"];
+
+function MemberAvatarStack({ count, groupId }: { count: number; groupId: string }) {
+  const safeCount = Math.max(1, count);
+  const shown = Math.min(safeCount, 4);
+  const overflow = Math.max(0, safeCount - shown);
+  const seed = groupId.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  return (
+    <span className="member-stack" aria-hidden="true">
+      {Array.from({ length: shown }, (_, idx) => {
+        const bg = AVATAR_SWATCHES[(seed + idx) % AVATAR_SWATCHES.length];
+        const letter = STACK_INITIALS[(seed + idx * 3) % STACK_INITIALS.length];
+        return (
+          <span key={idx} className="member-avatar-chip" style={{ background: bg }}>
+            {letter}
+          </span>
+        );
+      })}
+      {overflow > 0 && <span className="member-avatar-chip more">+{overflow}</span>}
+    </span>
+  );
+}
+
+function AnimatedBalance({
+  amount,
+  hidden,
+  uncertain,
+}: {
+  amount: number;
+  hidden: boolean;
+  uncertain: boolean;
+}) {
+  const animated = useCountUp(amount, 800, !uncertain);
+  const formatted = money(animated);
+  const fontSize = `min(22cqw, ${145 / Math.max(formatted.length, 4)}cqw, 92px)`;
+  return (
+    <strong style={{ fontSize }}>
+      <span className="balance-amount-wrap" data-hidden={hidden ? "true" : "false"}>
+        {uncertain ? "—" : <><em>₱</em>{formatted.slice(1)}</>}
+      </span>
+    </strong>
+  );
+}
 
 const sample: Account = {
   name: "Jules",
@@ -53,10 +180,10 @@ function logout() {
 }
 
 export default function Dashboard() {
+  const { isDark: dark, toggleLightDark, syncFromAccount } = useTheme();
   const [account, setAccount] = useState<Account>();
   const [demo, setDemo] = useState(false);
   const [error, setError] = useState("");
-  const [dark, setDark] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [tab, setTab] = useState(0);
   const [query, setQuery] = useState("");
@@ -74,14 +201,123 @@ export default function Dashboard() {
   const [newGroupError, setNewGroupError] = useState("");
   const [copiedCode, setCopiedCode] = useState(false);
   const [editingExpense, setEditingExpense] = useState<{ id: string; title: string; amount: string; date: string } | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteExpense, setConfirmDeleteExpense] = useState<{ id: string; title: string } | null>(null);
+  const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
   const [expenseBusy, setExpenseBusy] = useState(false);
   const [expenseActionError, setExpenseActionError] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileInitialSection, setProfileInitialSection] = useState<"profile" | "gcash" | "privacy">("profile");
   const [paymentReturn, setPaymentReturn] = useState<{ paymentId: string; roomId: string; hint: string | null } | null>(null);
+  const [openMenuGroupId, setOpenMenuGroupId] = useState<string | null>(null);
+  const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null);
+  const [roomPayments, setRoomPayments] = useState<PaymentActivityItem[]>([]);
+  const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => new Set());
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
+
+  const pushToast = useCallback((tone: ToastMessage["tone"], message: string) => {
+    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3600);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const loadPaymentsFeed = useCallback(async (groupsList: Group[], isDemoMode: boolean) => {
+    if (isDemoMode) {
+      setRoomPayments([
+        {
+          id: "demo-p1",
+          roomId: "cebu",
+          roomName: "Cebu weekend",
+          submittedByName: "Sam",
+          recipientName: "You",
+          amount: 420,
+          paymentMethod: "p2p_gcash_qr",
+          referenceNumber: "GC-9084127",
+          status: "pending_verification",
+          statusLabel: "Awaiting Verification",
+          rejectionReason: null,
+          canVerify: true,
+          createdAt: "2026-12-29T07:20:00Z",
+        },
+        {
+          id: "demo-p2",
+          roomId: "dinner",
+          roomName: "Friday dinner",
+          submittedByName: "Kai",
+          recipientName: "Jules",
+          amount: 300,
+          paymentMethod: "p2p_gcash_qr",
+          referenceNumber: "GC-7741290",
+          status: "verified",
+          statusLabel: "Approved",
+          rejectionReason: null,
+          canVerify: false,
+          createdAt: "2026-12-28T11:45:00Z",
+        },
+        {
+          id: "demo-p3",
+          roomId: "cebu",
+          roomName: "Cebu weekend",
+          submittedByName: "Bea",
+          recipientName: "Jules",
+          amount: 600,
+          paymentMethod: "manual_gcash",
+          referenceNumber: "GC-5510023",
+          status: "rejected",
+          statusLabel: "Rejected",
+          rejectionReason: "Reference number did not match GCash inbox.",
+          canVerify: false,
+          createdAt: "2026-12-27T09:15:00Z",
+        },
+      ]);
+      return;
+    }
+
+    const token = localStorage.getItem("ambagup_token");
+    if (!token || groupsList.length === 0) {
+      setRoomPayments([]);
+      return;
+    }
+
+    try {
+      const results = await Promise.all(
+        groupsList.slice(0, 8).map(async (g) => {
+          const res = await fetch(`/api/payments?roomId=${encodeURIComponent(g.id)}`, {
+            headers: { Authorization: "Bearer " + token },
+          }).catch(() => null);
+          if (!res || !res.ok) return [] as PaymentActivityItem[];
+          const body = await res.json().catch(() => null);
+          const list = Array.isArray(body?.payments) ? body.payments : [];
+          return list.map((p: Record<string, unknown>) => ({
+            id: String(p.id),
+            roomId: g.id,
+            roomName: g.name,
+            submittedByName: String(p.submittedByName || "Member"),
+            recipientName: p.recipientName ? String(p.recipientName) : null,
+            amount: Number(p.amount || 0),
+            paymentMethod: p.paymentMethod ? String(p.paymentMethod) : null,
+            referenceNumber: p.referenceNumber ? String(p.referenceNumber) : null,
+            status: String(p.status || "pending"),
+            statusLabel: String(p.statusLabel || "Pending"),
+            rejectionReason: p.rejectionReason ? String(p.rejectionReason) : null,
+            canVerify: Boolean(p.canVerify),
+            createdAt: String(p.createdAt || new Date().toISOString()),
+          })) as PaymentActivityItem[];
+        })
+      );
+      const flat = results.flat().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      setRoomPayments(flat);
+    } catch {
+      // Keep dashboard resilient if payments feed temporarily fails.
+    }
+  }, []);
 
   async function refreshDashboard(selectedGroupId?: string) {
     const token = localStorage.getItem("ambagup_token");
@@ -92,6 +328,7 @@ export default function Dashboard() {
     if (response.ok) {
       const next: Account = await response.json();
       setAccount(prev => ({ ...next, profile: prev?.profile }));
+      void loadPaymentsFeed(next.groups, false);
       if (selectedGroupId) {
         const updated = next.groups.find(g => g.id === selectedGroupId);
         if (updated) setGroup(updated);
@@ -124,6 +361,7 @@ export default function Dashboard() {
           }
         : prev
     );
+    pushToast("success", "Profile settings saved.");
   }
 
   async function handleCreateGroup(e: React.FormEvent) {
@@ -156,6 +394,7 @@ export default function Dashboard() {
       setNewGroupGoal("");
       createDialog.current?.close();
       open(localGroup);
+      pushToast("success", `Group "${trimmed}" created.`);
       return;
     }
 
@@ -190,8 +429,10 @@ export default function Dashboard() {
       createDialog.current?.close();
       const created = await refreshDashboard(data.room.id);
       open(created ?? data.room);
+      pushToast("success", `Group "${trimmed}" created.`);
     } catch {
       setNewGroupError("Network error while creating group. Please try again.");
+      pushToast("error", "Could not create group. Check your connection.");
     } finally {
       setNewGroupBusy(false);
     }
@@ -235,8 +476,10 @@ export default function Dashboard() {
       createDialog.current?.close();
       const joined = await refreshDashboard(data.room.id);
       if (joined) open(joined);
+      pushToast("success", `Joined "${(joined ?? data.room).name}".`);
     } catch {
       setNewGroupError("Network error while joining group. Please try again.");
+      pushToast("error", "Could not join group. Check your connection.");
     } finally {
       setNewGroupBusy(false);
     }
@@ -261,6 +504,7 @@ export default function Dashboard() {
         if (updated) setGroup(updated);
         return { ...prev, groups };
       });
+      pushToast("success", `Expense "${payload.title}" added.`);
       return;
     }
 
@@ -287,6 +531,7 @@ export default function Dashboard() {
     }
 
     await refreshDashboard(payload.roomId);
+    pushToast("success", `Expense "${payload.title}" saved.`);
   }
 
   async function handleSaveExpenseEdit(e: React.FormEvent) {
@@ -325,6 +570,7 @@ export default function Dashboard() {
         return { ...prev, groups };
       });
       setEditingExpense(null);
+      pushToast("success", "Expense updated.");
       return;
     }
 
@@ -355,8 +601,10 @@ export default function Dashboard() {
       }
       setEditingExpense(null);
       await refreshDashboard(group.id);
+      pushToast("success", "Expense updated.");
     } catch {
       setExpenseActionError("Network error while updating expense.");
+      pushToast("error", "Could not update expense.");
     } finally {
       setExpenseBusy(false);
     }
@@ -378,7 +626,8 @@ export default function Dashboard() {
         if (updated) setGroup(updated);
         return { ...prev, groups };
       });
-      setConfirmDeleteId(null);
+      setConfirmDeleteExpense(null);
+      pushToast("success", "Expense deleted.");
       return;
     }
 
@@ -396,25 +645,53 @@ export default function Dashboard() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setExpenseActionError(data?.error?.message || "Could not delete expense.");
+        const msg = data?.error?.message || "Could not delete expense.";
+        setExpenseActionError(msg);
+        pushToast("error", msg);
+        setConfirmDeleteExpense(null);
         return;
       }
-      setConfirmDeleteId(null);
+      setConfirmDeleteExpense(null);
       if (editingExpense?.id === expenseId) setEditingExpense(null);
       await refreshDashboard(group.id);
+      pushToast("success", "Expense deleted.");
     } catch {
       setExpenseActionError("Network error while deleting expense.");
+      pushToast("error", "Network error while deleting expense.");
     } finally {
       setExpenseBusy(false);
     }
   }
 
   useEffect(() => {
-    setDark(localStorage.getItem("ambagup_theme") === "dark");
+    try {
+      const savedRead = JSON.parse(localStorage.getItem("ambagup_notif_read") || "[]");
+      if (Array.isArray(savedRead)) setReadNotifIds(new Set(savedRead.map(String)));
+    } catch {
+      // Ignore malformed storage.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!openMenuGroupId) return;
+    const onOutside = () => setOpenMenuGroupId(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuGroupId(null);
+    };
+    window.addEventListener("click", onOutside);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", onOutside);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openMenuGroupId]);
+
+  useEffect(() => {
     setHidden(localStorage.getItem("ambagup_private") === "yes");
     if (new URLSearchParams(location.search).get("demo") === "1") {
       setDemo(true);
       setAccount(sample);
+      void loadPaymentsFeed(sample.groups, true);
       return;
     }
     const token = localStorage.getItem("ambagup_token");
@@ -442,9 +719,13 @@ export default function Dashboard() {
         if (meData?.user) {
           dashData.profile = meData.user;
           localStorage.setItem("ambagup_user", JSON.stringify(meData.user));
+          if (meData.user.themePreference) {
+            syncFromAccount(meData.user.themePreference);
+          }
         }
       }
       setAccount(dashData);
+      void loadPaymentsFeed(dashData.groups, false);
       const qp = new URLSearchParams(location.search);
       const retPayId = qp.get("payment_id");
       const retRoomId = qp.get("room_id");
@@ -467,12 +748,182 @@ export default function Dashboard() {
   const activity = useMemo(() => (account?.groups ?? []).flatMap(g =>
     g.expenses.map(item => ({ ...item, group: g, time: Date.parse(item.date) })))
     .sort((a, b) => b.time - a.time), [account]);
+
+  const timelineItems = useMemo<TimelineEntry[]>(() => {
+    const groupsById = new Map((account?.groups ?? []).map(g => [g.id, g]));
+    const expenseEntries: TimelineEntry[] = activity.map((item, idx) => ({
+      id: `exp_${item.id || idx}_${item.group.id}`,
+      kind: "expense",
+      title: item.title,
+      subtitle: `${item.group.name} · ${item.mine ? "Paid by you" : "Shared expense"}`,
+      amount: item.amount,
+      status: "completed",
+      statusText: item.mine ? "Paid by you" : "Completed",
+      group: item.group,
+      dateIso: item.date,
+      mine: item.mine,
+    }));
+
+    const paymentEntries: TimelineEntry[] = roomPayments
+      .map((p) => {
+        const g = groupsById.get(p.roomId);
+        if (!g) return null;
+        const normStatus: TimelineEntry["status"] =
+          p.status === "pending" || p.status === "pending_verification" || p.status === "processing"
+            ? "pending"
+            : p.status === "verified" || p.status === "paid"
+              ? "approved"
+              : p.status === "rejected" || p.status === "failed"
+                ? "rejected"
+                : "completed";
+        return {
+          id: `pay_${p.id}`,
+          kind: "payment" as const,
+          title: `${p.submittedByName} → ${p.recipientName || g.name}`,
+          subtitle: `${g.name} · ${p.paymentMethod === "p2p_gcash_qr" ? "P2P GCash QR" : p.paymentMethod || "Repayment"}`,
+          amount: p.amount,
+          status: normStatus,
+          statusText: p.statusLabel,
+          group: g,
+          dateIso: p.createdAt,
+          referenceNumber: p.referenceNumber,
+          paymentMethod: p.paymentMethod,
+          recipientName: p.recipientName,
+          rejectionReason: p.rejectionReason,
+          canVerify: p.canVerify,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    return [...paymentEntries, ...expenseEntries].sort(
+      (a, b) => Date.parse(b.dateIso) - Date.parse(a.dateIso)
+    );
+  }, [account, activity, roomPayments]);
+
+  const notifications = useMemo<NotificationItem[]>(() => {
+    const payNotifs: NotificationItem[] = roomPayments.slice(0, 12).map((p) => {
+      const isPending =
+        p.status === "pending" || p.status === "pending_verification" || p.status === "processing";
+      const isApproved = p.status === "verified" || p.status === "paid";
+      const isRejected = p.status === "rejected" || p.status === "failed";
+      const statusVal: NotificationItem["status"] = isPending
+        ? "pending"
+        : isApproved
+          ? "approved"
+          : isRejected
+            ? "rejected"
+            : "completed";
+      const title = p.canVerify && isPending
+        ? `Confirm ${money(p.amount)} from ${p.submittedByName}`
+        : isApproved
+          ? `Payment of ${money(p.amount)} approved`
+          : isRejected
+            ? `Payment of ${money(p.amount)} rejected`
+            : `${p.submittedByName} submitted ${money(p.amount)}`;
+      const subtitle = p.canVerify && isPending
+        ? `P2P GCash payment awaiting your confirmation${p.referenceNumber ? ` · Ref ${p.referenceNumber}` : ""}`
+        : isRejected && p.rejectionReason
+          ? `Reason: ${p.rejectionReason}`
+          : p.referenceNumber
+            ? `Ref ${p.referenceNumber}${p.recipientName ? ` · To ${p.recipientName}` : ""}`
+            : `Repayment in ${p.roomName}`;
+      return {
+        id: `notif_pay_${p.id}_${p.status}`,
+        roomId: p.roomId,
+        roomName: p.roomName,
+        title,
+        subtitle,
+        status: statusVal,
+        actionNeeded: Boolean(p.canVerify && isPending),
+        targetTab: "repayments",
+        createdAt: p.createdAt,
+      };
+    });
+
+    const expNotifs: NotificationItem[] = activity.slice(0, 4).map((e, i) => ({
+      id: `notif_exp_${e.id || i}`,
+      roomId: e.group.id,
+      roomName: e.group.name,
+      title: `Expense: ${e.title}`,
+      subtitle: `${money(e.amount)} · ${e.mine ? "Recorded by you" : "Shared with group"}`,
+      status: "completed",
+      actionNeeded: false,
+      targetTab: "expenses",
+      createdAt: e.date,
+    }));
+
+    return [...payNotifs, ...expNotifs].sort(
+      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    );
+  }, [roomPayments, activity]);
+
+  const pendingByGroup = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of roomPayments) {
+      if (
+        (p.status === "pending" || p.status === "pending_verification") &&
+        p.canVerify
+      ) {
+        counts.set(p.roomId, (counts.get(p.roomId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [roomPayments]);
+
+  const markNotifRead = useCallback((id: string) => {
+    setReadNotifIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      try {
+        localStorage.setItem("ambagup_notif_read", JSON.stringify(Array.from(next).slice(-100)));
+      } catch {
+        // Ignore storage error.
+      }
+      return next;
+    });
+  }, []);
+
+  const markAllNotifsRead = useCallback(() => {
+    setReadNotifIds((prev) => {
+      const next = new Set(prev);
+      notifications.forEach((n) => next.add(n.id));
+      try {
+        localStorage.setItem("ambagup_notif_read", JSON.stringify(Array.from(next).slice(-100)));
+      } catch {
+        // Ignore storage error.
+      }
+      return next;
+    });
+  }, [notifications]);
+
   const root = "dash" + (dark ? " night" : "");
-  if (!account) return <main className={root}><div className="gate">
-    <a href="/"><Wordmark /></a><h1>{error || "Loading…"}</h1>
-    {error && <><a className="action" href={error.startsWith("Sign") ? "/?login=1" : "/dashboard"}>{error.startsWith("Sign") ? "Sign in" : "Retry"} <ArrowRight /></a>
-      <a href="/dashboard?demo=1">Explore sample dashboard</a></>}
-  </div></main>;
+  if (!account) {
+    if (!error) {
+      return (
+        <main className={root}>
+          <header>
+            <div className="wrap">
+              <a href="/" aria-label="AmbagUp home"><Wordmark /></a>
+            </div>
+          </header>
+          <DashboardSkeleton />
+        </main>
+      );
+    }
+    return (
+      <main className={root}>
+        <div className="gate">
+          <a href="/"><Wordmark /></a>
+          <h1>{error}</h1>
+          <a className="action" href={error.startsWith("Sign") ? "/?login=1" : "/dashboard"}>
+            {error.startsWith("Sign") ? "Sign in" : "Retry"} <ArrowRight />
+          </a>
+          <a href="/dashboard?demo=1">Explore sample dashboard</a>
+        </div>
+      </main>
+    );
+  }
 
   const { groups, name, profile } = account;
   const resolvedProfile: ProfileData = profile ?? {
@@ -498,38 +949,70 @@ export default function Dashboard() {
     setTab(next);
     setFilter(selected);
     setQuery("");
+    setOpenMenuGroupId(null);
     window.scrollTo({ top: 0, behavior: "instant" });
   };
-  const privacy = <button className="privacy" aria-label={hidden ? "Show amounts" : "Hide amounts"} onClick={() => {
-    localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
-    setHidden(!hidden);
-  }}>{hidden ? <EyeOff /> : <Eye />}</button>;
-  const open = (g: Group) => {
+  const privacy = (
+    <button
+      type="button"
+      className="privacy"
+      aria-label={hidden ? "Show amounts" : "Hide amounts"}
+      title={hidden ? "Show amounts" : "Hide amounts"}
+      onClick={() => {
+        localStorage.setItem("ambagup_private", hidden ? "no" : "yes");
+        setHidden(!hidden);
+      }}
+    >
+      {hidden ? <EyeOff /> : <Eye />}
+    </button>
+  );
+  const open = (g: Group, initialRoomTab: "expenses" | "repayments" | "summary" = "expenses") => {
     setGroup(g);
-    setRoomTab("expenses");
+    setRoomTab(initialRoomTab);
     setCopiedCode(false);
     setEditingExpense(null);
-    setConfirmDeleteId(null);
+    setConfirmDeleteExpense(null);
     setExpenseActionError("");
+    setOpenMenuGroupId(null);
     dialog.current?.showModal();
   };
   const openGroupChat = (g: Group) => {
     setChatGroupId(g.id);
+    setOpenMenuGroupId(null);
     dialog.current?.close();
     navigate(2);
   };
   const activeChatGroup = groups.find(g => g.id === chatGroupId) ?? groups[0];
-  const nav = <nav aria-label="Dashboard">{tabs.map((label, i) => {
-    const Icon = icons[i];
-    return <button key={label} aria-current={tab === i ? "page" : undefined} onClick={() => {
-      navigate(i);
-    }}><Icon />{label}</button>;
-  })}</nav>;
+  const nav = (
+    <nav aria-label="Dashboard">
+      {tabs.map((label, i) => {
+        const Icon = icons[i];
+        const active = tab === i;
+        return (
+          <button
+            key={label}
+            type="button"
+            aria-current={active ? "page" : undefined}
+            onClick={() => navigate(i)}
+          >
+            {active && (
+              <motion.span
+                layoutId="dash-nav-pill"
+                className="nav-active-pill"
+                transition={{ duration: 0.2, ease: EASE_STANDARD }}
+              />
+            )}
+            <Icon />
+            {label}
+          </button>
+        );
+      })}
+    </nav>
+  );
   const entries = (items: Expense[], allowManage = false) => items.map((item, i) => {
     const owner = "group" in item ? item.group as Group : null;
     const key = item.id || String(i);
     const isEditing = allowManage && item.id && editingExpense?.id === item.id;
-    const isConfirmingDel = allowManage && item.id && confirmDeleteId === item.id;
     const canManage = allowManage && Boolean(item.id) && (demo || item.canEdit !== false);
 
     if (isEditing && editingExpense) {
@@ -564,7 +1047,8 @@ export default function Dashboard() {
           </div>
           <div className="entry-edit-actions">
             <button type="submit" className="entry-save-btn" disabled={expenseBusy}>
-              <Check size={14} /> {expenseBusy ? "Saving…" : "Save"}
+              {expenseBusy ? <Loader2 size={14} className="dash-btn-spin" /> : <Check size={14} />}
+              {expenseBusy ? "Saving…" : "Save"}
             </button>
             <button
               type="button"
@@ -592,186 +1076,542 @@ export default function Dashboard() {
         {body}
         {canManage && item.id && (
           <div className="entry-actions">
-            {isConfirmingDel ? (
-              <>
-                <button
-                  type="button"
-                  className="entry-del-confirm"
-                  disabled={expenseBusy}
-                  onClick={() => handleDeleteExpense(item.id!)}
-                >
-                  {expenseBusy ? "…" : "Delete"}
-                </button>
-                <button
-                  type="button"
-                  className="entry-cancel-btn"
-                  disabled={expenseBusy}
-                  onClick={() => setConfirmDeleteId(null)}
-                >
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="entry-icon-btn"
-                  aria-label={`Edit ${item.title}`}
-                  title="Edit expense"
-                  onClick={() => {
-                    setConfirmDeleteId(null);
-                    setExpenseActionError("");
-                    setEditingExpense({
-                      id: item.id!,
-                      title: item.title,
-                      amount: String(item.amount),
-                      date: item.date.slice(0, 10),
-                    });
-                  }}
-                >
-                  <Pencil size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="entry-icon-btn danger"
-                  aria-label={`Delete ${item.title}`}
-                  title="Delete expense"
-                  onClick={() => {
-                    setEditingExpense(null);
-                    setExpenseActionError("");
-                    setConfirmDeleteId(item.id!);
-                  }}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              className="entry-icon-btn"
+              aria-label={`Edit ${item.title}`}
+              title="Edit expense"
+              onClick={() => {
+                setExpenseActionError("");
+                setEditingExpense({
+                  id: item.id!,
+                  title: item.title,
+                  amount: String(item.amount),
+                  date: item.date.slice(0, 10),
+                });
+              }}
+            >
+              <Pencil size={14} />
+            </button>
+            <button
+              type="button"
+              className="entry-icon-btn danger"
+              aria-label={`Delete ${item.title}`}
+              title="Delete expense"
+              onClick={() => {
+                setEditingExpense(null);
+                setExpenseActionError("");
+                setConfirmDeleteExpense({ id: item.id!, title: item.title });
+              }}
+            >
+              <Trash2 size={14} />
+            </button>
           </div>
         )}
       </div>
     );
   });
 
-  return <main className={root}>
-    <header><div className="wrap">
-      <a href="/" aria-label="AmbagUp home"><Wordmark /></a>{nav}
-      <button aria-label="Switch theme" onClick={() => {
-        localStorage.setItem("ambagup_theme", dark ? "light" : "dark"); setDark(!dark);
-      }}>{dark ? <Sun /> : <Moon />}</button>
-      <button
-        type="button"
-        className="initial"
-        aria-label="Open profile settings"
-        title="Profile & settings"
-        onClick={() => openProfileDialog("profile")}
-      >
-        {profile?.avatarUrl ? (
-          <img src={profile.avatarUrl} alt={name} className="initial-img" />
-        ) : (
-          avatarInitial
-        )}
-      </button>
-      {demo ? <a className="exit" href="/">Exit demo</a> : <button aria-label="Sign out" onClick={logout}><LogOut /></button>}
-    </div></header>
-    <div className="wrap board" key={tab}>
-      <div className="hello"><div>
-        <small>{demo ? "Sample dashboard" : "My dashboard"} &nbsp; / &nbsp; PHP</small>
-        <h1>{tab === 0 ? "Hi, " + name.split(" ")[0] + "." : tabs[tab]}</h1>
-      </div>{tab !== 0 && privacy}<button type="button" onClick={() => openNewGroupDialog("create")} className="action"><Plus />New group</button></div>
-      {tab === 0 && <>
-        <section className="foil" aria-label="Group balances">
-          <svg className="engrave" viewBox="0 0 1100 240" preserveAspectRatio="none" aria-hidden="true">
-            {Array.from({length: 60}, (_, i) => <path key={i} d={"M-10 " + (120 + i*3) + " C300 " + (480-i*6) + " 490 " + (-180+i*7) + " 740 " + (60+i*4) + " S1000 " + (200-i*6) + " 1120 10"} />)}
-          </svg>
-          {totals.map(({ amount, count }, i) => <div className="dash-sum" key={i}>
-            <span>{i ? <ArrowDownLeft /> : <ArrowUpRight />}{status(i ? 1 : -1)}</span>
-            <strong style={{ fontSize: "min(22cqw, " + (145 / display(amount).length) + "cqw, 92px)" }}>
-              {uncertain ? "—" : <><em>₱</em>{display(amount).slice(1)}</>}
-            </strong>
-            {uncertain || count ? <button className="breakdown" onClick={() => navigate(1, status(uncertain ? null : i ? 1 : -1))}>
-              {uncertain ? "Needs review" : count + (count === 1 ? " group" : " groups")} <ArrowRight />
-            </button> : <small>All clear</small>}
-          </div>)}
-          <div className="stub"><div className="dash-barcode" /><small>AMBAGUP / PHP</small></div>
-          {privacy}
-        </section>
-        {uncertain && <p>Totals are unavailable until the splits and payments marked for review are confirmed.</p>}
-      </>}
-      {tab === 2 ? (
-        <section className="dash-chat-section" aria-label="Group Chat">
-          {groups.length === 0 ? (
-            <p>No groups yet. Click <b>+ New group</b> to create one or join with an invite code so you can start chatting.</p>
-          ) : (
-            <div className="dash-chat-shell">
-              <aside className="dash-chat-sidebar" aria-label="Choose a group chat">
-                <div className="dash-chat-sidebar-head">Your group chats</div>
-                {groups.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    className="dash-chat-group-btn"
-                    aria-current={activeChatGroup?.id === g.id ? "true" : undefined}
-                    onClick={() => setChatGroupId(g.id)}
-                  >
-                    <span className={"dash-chat-group-dot " + g.biome} />
-                    <span className="dash-chat-group-info">
-                      <span>{g.name}</span>
-                      <small>{g.members} {g.members === 1 ? "member" : "members"}</small>
-                    </span>
-                  </button>
-                ))}
-              </aside>
-              <div className="dash-chat-main">
-                {activeChatGroup && (
-                  <GroupAiChatPanel
-                    key={activeChatGroup.id}
-                    roomId={activeChatGroup.id}
-                    roomName={activeChatGroup.name}
-                    demo={demo}
-                    fullHeight
-                    onConfirmExpense={handleConfirmExpense}
-                    onSwitchToManualExpense={() =>
-                      setScanModal({
-                        open: true,
-                        mode: "manual",
-                        roomId: activeChatGroup.id,
-                        roomName: activeChatGroup.name,
-                      })
-                    }
-                  />
+  const renderActivityTimeline = (items: TimelineEntry[]) => (
+    <motion.div
+      className="activity-timeline"
+      variants={staggerListVariants}
+      initial="hidden"
+      animate="visible"
+    >
+      {items.map((item) => {
+        const isExpanded = expandedActivityId === item.id;
+        return (
+          <motion.div key={item.id} className="act-row" variants={listItemVariants}>
+            <button
+              type="button"
+              className="act-row-btn"
+              aria-expanded={isExpanded}
+              onClick={() => setExpandedActivityId(isExpanded ? null : item.id)}
+            >
+              <span className={`act-node ${item.status}`}>
+                {item.status === "pending" ? (
+                  <Clock />
+                ) : item.status === "approved" ? (
+                  <CheckCircle2 />
+                ) : item.status === "rejected" ? (
+                  <XCircle />
+                ) : (
+                  <ReceiptText />
                 )}
-              </div>
+              </span>
+              <span className="desc" style={{ fontSize: 15 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span>{item.title}</span>
+                  <span className={`act-status-badge ${item.status}`}>{item.statusText}</span>
+                </span>
+                <small>
+                  {item.subtitle} · {new Date(item.dateIso).toLocaleDateString("en-PH", { month: "short", day: "numeric" })}
+                </small>
+              </span>
+              <b style={{ fontSize: 15 }}>
+                <span className="balance-amount-wrap" data-hidden={hidden ? "true" : "false"}>
+                  {money(item.amount)}
+                </span>
+              </b>
+              <ChevronDown className="act-chevron" data-open={isExpanded ? "true" : "false"} />
+            </button>
+            <AnimatePresence initial={false}>
+              {isExpanded && (
+                <motion.div
+                  className="act-expand-panel"
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: 0.2, ease: EASE_STANDARD }}
+                >
+                  <div className="act-expand-card">
+                    <div className="act-expand-meta">
+                      <span>Group: {item.group.name}</span>
+                      <span>
+                        Date: {new Date(item.dateIso).toLocaleDateString("en-PH", { year: "numeric", month: "short", day: "numeric" })}
+                      </span>
+                      {item.referenceNumber && <span>Ref: {item.referenceNumber}</span>}
+                      {item.recipientName && <span>Recipient: {item.recipientName}</span>}
+                    </div>
+                    {item.rejectionReason && (
+                      <div style={{ color: "#dc2626", fontWeight: 700 }}>
+                        Rejection reason: {item.rejectionReason}
+                      </div>
+                    )}
+                    <div className="act-expand-actions">
+                      <button
+                        type="button"
+                        className="act-jump-btn"
+                        onClick={() => open(item.group, item.kind === "payment" ? "repayments" : "expenses")}
+                      >
+                        {item.kind === "payment"
+                          ? item.canVerify && item.status === "pending"
+                            ? "Verify Payment"
+                            : "Open Repayments"
+                          : "Open Group"}
+                        <ArrowUpRight size={13} />
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+        );
+      })}
+    </motion.div>
+  );
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <main className={root}>
+        <header>
+          <div className="wrap">
+            <a href="/" aria-label="AmbagUp home"><Wordmark /></a>
+            {nav}
+            <NotificationCenter
+              notifications={notifications}
+              readIds={readNotifIds}
+              onMarkRead={markNotifRead}
+              onMarkAllRead={markAllNotifsRead}
+              onSelect={(item) => {
+                const target = groups.find((g) => g.id === item.roomId);
+                if (target) open(target, item.targetTab);
+              }}
+            />
+            <button
+              type="button"
+              className="header-icon-btn"
+              aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+              title={dark ? "Switch to light mode" : "Switch to dark mode"}
+              onClick={() => toggleLightDark({ syncAccount: !demo })}
+            >
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={dark ? "sun" : "moon"}
+                  initial={{ rotate: -25, scale: 0.7, opacity: 0 }}
+                  animate={{ rotate: 0, scale: 1, opacity: 1 }}
+                  exit={{ rotate: 25, scale: 0.7, opacity: 0 }}
+                  transition={{ duration: 0.15, ease: EASE_STANDARD }}
+                  style={{ display: "grid", placeItems: "center" }}
+                >
+                  {dark ? <Sun /> : <Moon />}
+                </motion.span>
+              </AnimatePresence>
+            </button>
+            <button
+              type="button"
+              className="initial"
+              aria-label="Open profile settings"
+              title="Profile & settings"
+              onClick={() => openProfileDialog("profile")}
+            >
+              {profile?.avatarUrl ? (
+                <img src={profile.avatarUrl} alt={name} className="initial-img" />
+              ) : (
+                avatarInitial
+              )}
+            </button>
+            {demo ? (
+              <a className="exit" href="/">Exit demo</a>
+            ) : (
+              <button
+                type="button"
+                className="header-icon-btn"
+                aria-label="Sign out"
+                title="Sign out"
+                onClick={() => setConfirmLogoutOpen(true)}
+              >
+                <LogOut />
+              </button>
+            )}
+          </div>
+        </header>
+
+        <motion.div
+          className="wrap board"
+          key={tab}
+          variants={pageVariants}
+          initial="hidden"
+          animate="visible"
+        >
+          <div className="hello">
+            <div>
+              <small>{demo ? "Sample dashboard" : "My dashboard"} &nbsp; / &nbsp; PHP</small>
+              <h1>{tab === 0 ? "Hi, " + name.split(" ")[0] + "." : tabs[tab]}</h1>
+            </div>
+            {tab !== 0 && privacy}
+            <button type="button" onClick={() => openNewGroupDialog("create")} className="action">
+              <Plus />New group
+            </button>
+          </div>
+
+          {tab === 0 && (
+            <>
+              <motion.section
+                className="foil"
+                aria-label="Group balances"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, ease: EASE_STANDARD }}
+              >
+                <svg className="engrave" viewBox="0 0 1100 240" preserveAspectRatio="none" aria-hidden="true">
+                  {Array.from({ length: 60 }, (_, i) => (
+                    <path
+                      key={i}
+                      d={"M-10 " + (120 + i * 3) + " C300 " + (480 - i * 6) + " 490 " + (-180 + i * 7) + " 740 " + (60 + i * 4) + " S1000 " + (200 - i * 6) + " 1120 10"}
+                    />
+                  ))}
+                </svg>
+                {totals.map(({ amount, count }, i) => (
+                  <div className="dash-sum" key={i}>
+                    <span>{i ? <ArrowDownLeft /> : <ArrowUpRight />}{status(i ? 1 : -1)}</span>
+                    <AnimatedBalance amount={amount} hidden={hidden} uncertain={uncertain} />
+                    {uncertain || count ? (
+                      <button
+                        type="button"
+                        className="breakdown"
+                        onClick={() => navigate(1, status(uncertain ? null : i ? 1 : -1))}
+                      >
+                        {uncertain ? "Needs review" : count + (count === 1 ? " group" : " groups")} <ArrowRight />
+                      </button>
+                    ) : (
+                      <small>All clear</small>
+                    )}
+                  </div>
+                ))}
+                <div className="stub"><div className="dash-barcode" /><small>AMBAGUP / PHP</small></div>
+                {privacy}
+              </motion.section>
+              {uncertain && <p>Totals are unavailable until the splits and payments marked for review are confirmed.</p>}
+            </>
+          )}
+
+          {tab === 2 ? (
+            <section className="dash-chat-section" aria-label="Group Chat">
+              {groups.length === 0 ? (
+                <div className="dash-empty-card">
+                  <MessageSquareText size={26} style={{ color: "var(--muted)" }} />
+                  <h3>No group chats yet</h3>
+                  <p>Create a group or join with an invite code to chat with your barkada and @AmbagAI.</p>
+                  <div className="dash-empty-actions">
+                    <button type="button" className="action" onClick={() => openNewGroupDialog("create")}>
+                      <Plus /> New group
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="dash-chat-shell">
+                  <aside className="dash-chat-sidebar" aria-label="Choose a group chat">
+                    <div className="dash-chat-sidebar-head">Your group chats</div>
+                    {groups.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        className="dash-chat-group-btn"
+                        aria-current={activeChatGroup?.id === g.id ? "true" : undefined}
+                        onClick={() => setChatGroupId(g.id)}
+                      >
+                        <span className={"dash-chat-group-dot " + g.biome} />
+                        <span className="dash-chat-group-info">
+                          <span>{g.name}</span>
+                          <small>{g.members} {g.members === 1 ? "member" : "members"}</small>
+                        </span>
+                      </button>
+                    ))}
+                  </aside>
+                  <div className="dash-chat-main">
+                    {activeChatGroup && (
+                      <GroupAiChatPanel
+                        key={activeChatGroup.id}
+                        roomId={activeChatGroup.id}
+                        roomName={activeChatGroup.name}
+                        demo={demo}
+                        fullHeight
+                        onConfirmExpense={handleConfirmExpense}
+                        onSwitchToManualExpense={() =>
+                          setScanModal({
+                            open: true,
+                            mode: "manual",
+                            roomId: activeChatGroup.id,
+                            roomName: activeChatGroup.name,
+                          })
+                        }
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          ) : (
+            <div className={tab === 0 ? "panels" : "single"}>
+              {tab !== 3 && (
+                <section>
+                  <div className="sectionTitle">
+                    <h2>{tab ? "Groups" : "Your groups"} <sup>{filtered.length}</sup></h2>
+                    <label>
+                      <Search />
+                      <input
+                        type="search"
+                        placeholder="Find a group"
+                        aria-label="Find a group"
+                        value={query}
+                        onChange={e => setQuery(e.target.value)}
+                      />
+                      {query && (
+                        <button
+                          type="button"
+                          className="search-clear-btn"
+                          aria-label="Clear search"
+                          onClick={() => setQuery("")}
+                        >
+                          <X />
+                        </button>
+                      )}
+                    </label>
+                  </div>
+
+                  {tab === 1 && (
+                    <div className="balanceFilters" role="group" aria-label="Balance status">
+                      {["All", status(-1), status(1), status(0), ...(uncertain ? [status(null)] : [])].map(label => {
+                        const pressed = filter === label;
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            aria-pressed={pressed}
+                            onClick={() => setFilter(label)}
+                          >
+                            {pressed && (
+                              <motion.span
+                                layoutId="group-filter-pill"
+                                className="filter-active-pill"
+                                transition={{ duration: 0.18, ease: EASE_STANDARD }}
+                              />
+                            )}
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {filtered.length > 0 ? (
+                    <motion.div variants={staggerListVariants} initial="hidden" animate="visible">
+                      {filtered.map((g, i) => {
+                        const pendingForMe = pendingByGroup.get(g.id) ?? 0;
+                        const menuOpen = openMenuGroupId === g.id;
+                        return (
+                          <motion.div key={g.id} className="group-row-shell" variants={listItemVariants}>
+                            <button type="button" className="groupRow" onClick={() => open(g)}>
+                              <small>{String(i + 1).padStart(2, "0")}</small>
+                              <span className="cover-frame">
+                                <span className={"cover " + g.biome} />
+                              </span>
+                              <span className="desc">
+                                {g.name}
+                                <span className="member-stack-row">
+                                  <MemberAvatarStack count={g.members} groupId={g.id} />
+                                  <small style={{ marginTop: 0 }}>
+                                    {g.members} {g.members === 1 ? "member" : "members"}
+                                  </small>
+                                  {pendingForMe > 0 && (
+                                    <span className="pending-dot-pill">
+                                      {pendingForMe} to verify
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                              <b>
+                                <small className={g.balance === 0 ? "settled" : ""}>{status(g.balance)}</small>
+                                {!!g.balance && (
+                                  <mark className={g.balance > 0 ? "gain" : ""}>
+                                    <span className="balance-amount-wrap" data-hidden={hidden ? "true" : "false"}>
+                                      {money(g.balance)}
+                                    </span>
+                                  </mark>
+                                )}
+                              </b>
+                              <ArrowUpRight className="group-row-arrow" />
+                            </button>
+
+                            <div className="group-menu-wrap" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                className="group-menu-trigger"
+                                aria-label={`Actions for ${g.name}`}
+                                aria-expanded={menuOpen}
+                                aria-haspopup="menu"
+                                onClick={() => setOpenMenuGroupId(menuOpen ? null : g.id)}
+                              >
+                                <MoreHorizontal size={17} />
+                              </button>
+                              <AnimatePresence>
+                                {menuOpen && (
+                                  <motion.div
+                                    className="group-menu-pop"
+                                    role="menu"
+                                    variants={dropdownVariants}
+                                    initial="hidden"
+                                    animate="visible"
+                                    exit="exit"
+                                  >
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="group-menu-item"
+                                      onClick={() => open(g, "expenses")}
+                                    >
+                                      <ReceiptText /> Open expenses
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="group-menu-item"
+                                      onClick={() => open(g, "repayments")}
+                                    >
+                                      <QrCode /> Repayments &amp; P2P QR
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="group-menu-item"
+                                      onClick={() => openGroupChat(g)}
+                                    >
+                                      <MessageSquareText /> Open group chat
+                                    </button>
+                                    {g.inviteCode && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="group-menu-item"
+                                        onClick={() => {
+                                          navigator.clipboard?.writeText(g.inviteCode || "").catch(() => {});
+                                          setOpenMenuGroupId(null);
+                                          pushToast("success", `Invite code ${g.inviteCode} copied!`);
+                                        }}
+                                      >
+                                        <Copy /> Copy code ({g.inviteCode})
+                                      </button>
+                                    )}
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          </motion.div>
+                        );
+                      })}
+                    </motion.div>
+                  ) : (
+                    <div className="dash-empty-card">
+                      <Users size={26} style={{ color: "var(--muted)" }} />
+                      <h3>{groups.length ? "No matching groups" : "No groups yet"}</h3>
+                      <p>
+                        {groups.length
+                          ? "Try adjusting your search query or balance status filter."
+                          : "Create a group for your trip, dinner, or class fund—or join an existing one with an invite code."}
+                      </p>
+                      <div className="dash-empty-actions">
+                        {groups.length ? (
+                          <button
+                            type="button"
+                            className="dash-confirm-cancel"
+                            onClick={() => {
+                              setQuery("");
+                              setFilter("All");
+                            }}
+                          >
+                            Reset filters
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="action"
+                              onClick={() => openNewGroupDialog("create")}
+                            >
+                              <Plus /> Create group
+                            </button>
+                            <button
+                              type="button"
+                              className="dash-confirm-cancel"
+                              onClick={() => openNewGroupDialog("join")}
+                            >
+                              Join with code
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {tab !== 1 && (
+                <section>
+                  <div className="sectionTitle">
+                    <h2>{tab ? "Activity timeline" : "Recent activity"}</h2>
+                    {!tab && timelineItems.length > 0 && (
+                      <button type="button" onClick={() => navigate(3)}>
+                        View all <ArrowRight />
+                      </button>
+                    )}
+                  </div>
+                  {timelineItems.length > 0 ? (
+                    renderActivityTimeline(tab ? timelineItems : timelineItems.slice(0, 5))
+                  ) : (
+                    <div className="dash-empty-card">
+                      <ReceiptText size={24} style={{ color: "var(--muted)" }} />
+                      <h3>No activity yet</h3>
+                      <p>Shared expenses and repayment submissions across your groups will appear here.</p>
+                    </div>
+                  )}
+                </section>
+              )}
             </div>
           )}
-        </section>
-      ) : (
-      <div className={tab === 0 ? "panels" : "single"}>
-        {tab !== 3 && <section>
-          <div className="sectionTitle"><h2>{tab ? "Groups" : "Your groups"} <sup>{filtered.length}</sup></h2>
-            <label><Search /><input type="search" placeholder="Find a group" aria-label="Find a group" value={query} onChange={e => setQuery(e.target.value)} /></label>
-          </div>
-          {tab === 1 && <div className="balanceFilters" role="group" aria-label="Balance status">
-            {["All", status(-1), status(1), status(0), ...(uncertain ? [status(null)] : [])].map(label =>
-              <button key={label} aria-pressed={filter === label} onClick={() => setFilter(label)}>{label}</button>)}
-          </div>}
-          {filtered.map((g, i) => <button className="groupRow" key={g.id} onClick={() => open(g)}>
-            <small>{String(i + 1).padStart(2, "0")}</small>
-            <span className={"cover " + g.biome} />
-            <span className="desc">{g.name}<small>{g.members} {g.members === 1 ? "member" : "members"}</small></span>
-            <b><small className={g.balance === 0 ? "settled" : ""}>{status(g.balance)}</small>{!!g.balance && <mark className={g.balance > 0 ? "gain" : ""}>{display(g.balance)}</mark>}</b>
-            <ArrowUpRight />
-          </button>)}
-          {!filtered.length && <p>{groups.length ? "No matching groups." : "No groups yet. Click + New group to create one or join with an invite code."}</p>}
-        </section>}
-        {tab !== 1 && <section>
-          <div className="sectionTitle"><h2>{tab ? "All expenses" : "Recent activity"}</h2>
-            {!tab && activity.length > 0 && <button onClick={() => navigate(3)}>View all <ArrowRight /></button>}
-          </div>
-          {activity.length ? entries(tab ? activity : activity.slice(0, 4)) : <p>No shared expenses yet.</p>}
-        </section>}
-      </div>
-      )}
-    </div>
+        </motion.div>
     <dialog ref={dialog} className="group-room-dialog" aria-labelledby="group-title" onClose={() => setGroup(undefined)} onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
       {group && <article>
         <div className={"cover " + group.biome}><button aria-label="Close" onClick={() => dialog.current?.close()}><X /></button></div>
@@ -907,7 +1747,7 @@ export default function Dashboard() {
             </div>
             {newGroupError && <p className="cg-error" role="alert">{newGroupError}</p>}
             <button type="submit" className="cg-submit" disabled={newGroupBusy}>
-              {newGroupBusy ? "Creating…" : "Create group"}
+              {newGroupBusy ? <><Loader2 size={15} className="dash-btn-spin" /> Creating…</> : "Create group"}
             </button>
           </form>
         ) : (
@@ -925,7 +1765,7 @@ export default function Dashboard() {
             </div>
             {newGroupError && <p className="cg-error" role="alert">{newGroupError}</p>}
             <button type="submit" className="cg-submit" disabled={newGroupBusy}>
-              {newGroupBusy ? "Joining…" : "Join group"}
+              {newGroupBusy ? <><Loader2 size={15} className="dash-btn-spin" /> Joining…</> : "Join group"}
             </button>
           </form>
         )}
@@ -959,5 +1799,36 @@ export default function Dashboard() {
         onConfirmExpense={handleConfirmExpense}
       />
     )}
-  </main>;
+    <ConfirmModal
+      open={Boolean(confirmDeleteExpense)}
+      title="Delete expense?"
+      description={
+        confirmDeleteExpense
+          ? `Remove "${confirmDeleteExpense.title}" from ${group?.name || "this group"}? Group balances will recalculate immediately.`
+          : ""
+      }
+      confirmLabel={expenseBusy ? "Deleting…" : "Delete expense"}
+      danger
+      busy={expenseBusy}
+      onCancel={() => setConfirmDeleteExpense(null)}
+      onConfirm={() => {
+        if (confirmDeleteExpense) void handleDeleteExpense(confirmDeleteExpense.id);
+      }}
+    />
+    <ConfirmModal
+      open={confirmLogoutOpen}
+      title="Sign out?"
+      description="You will be signed out of AmbagUp on this browser. Your theme preference and group records stay saved."
+      confirmLabel="Sign out"
+      danger
+      onCancel={() => setConfirmLogoutOpen(false)}
+      onConfirm={() => {
+        setConfirmLogoutOpen(false);
+        logout();
+      }}
+    />
+    <ToastViewport toasts={toasts} onDismiss={dismissToast} />
+  </main>
+  </MotionConfig>
+  );
 }

@@ -10,9 +10,12 @@ import {
   Lock,
   LogOut,
   Mail,
+  Monitor,
+  Moon,
   QrCode,
   ReceiptText,
   Shield,
+  Sun,
   Trash2,
   Upload,
   User,
@@ -20,6 +23,7 @@ import {
   X,
   AlertCircle,
 } from "lucide-react";
+import { ThemeMode, useTheme } from "./ThemeProvider";
 import "./profile-settings.css";
 
 export interface PrivacySettings {
@@ -50,6 +54,7 @@ export interface ProfileData {
   avatarColor?: string;
   avatarUrl?: string | null;
   privacySettings?: PrivacySettings;
+  themePreference?: ThemeMode;
   gcashQr?: GcashQrData;
   hasPassword?: boolean;
   provider: string;
@@ -184,6 +189,7 @@ export default function ProfileSettingsModal({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const qrInputRef = useRef<HTMLInputElement>(null);
+  const { mode: themeMode, resolvedTheme, setMode: setThemeMode } = useTheme();
 
   const initialPrivacy = useMemo(
     () => normalizePrivacy(profile.privacySettings),
@@ -636,7 +642,7 @@ export default function ProfileSettingsModal({
               className="ps-tab"
               onClick={() => setSection("privacy")}
             >
-              <Shield /> Privacy
+              <Shield /> Settings
             </button>
           </div>
 
@@ -814,9 +820,57 @@ export default function ProfileSettingsModal({
             </div>
           )}
 
-          {/* PRIVACY SETTINGS SECTION */}
+          {/* APPEARANCE & PRIVACY SETTINGS SECTION */}
           {section === "privacy" && (
-            <div className="ps-section" role="tabpanel" aria-label="Privacy Settings">
+            <div className="ps-section" role="tabpanel" aria-label="Appearance and Privacy Settings">
+              {/* Appearance (Light / Dark / System) */}
+              <div className="ps-card">
+                <span className="ps-card-title">
+                  {resolvedTheme === "dark" ? <Moon /> : <Sun />} Appearance
+                </span>
+                <p className="ps-card-desc">
+                  Choose Light, Dark, or follow your device&apos;s System appearance automatically.
+                </p>
+                <div className="ps-theme-grid" role="radiogroup" aria-label="Theme mode">
+                  {(
+                    [
+                      { id: "light", label: "Light", icon: Sun },
+                      { id: "dark", label: "Dark", icon: Moon },
+                      { id: "system", label: "System", icon: Monitor },
+                    ] as const
+                  ).map(({ id, label, icon: ThemeIcon }) => {
+                    const active = themeMode === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className="ps-theme-option"
+                        onClick={() => {
+                          setThemeMode(id, { syncAccount: !demo });
+                          setSuccessMsg(
+                            id === "system"
+                              ? `Appearance set to System (${resolvedTheme === "dark" ? "Dark" : "Light"}).`
+                              : `Appearance switched to ${label} mode.`
+                          );
+                        }}
+                      >
+                        <ThemeIcon size={18} />
+                        <span>{label}</span>
+                        {active && (
+                          <CheckCircle2
+                            size={15}
+                            className="ps-theme-check"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Profile Visibility */}
               <div className="ps-card">
                 <span className="ps-card-title">

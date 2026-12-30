@@ -2,10 +2,46 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --bg: #f8f8f2;
+  --nav-bg: #10110e;
+  --surface: #ffffff;
+  --surface-2: #f1f1e9;
+  --ink: #12130f;
+  --muted: #62645c;
+  --lime: #ceff00;
+  --line: #d7d8ce;
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  --bg: #111210;
+  --nav-bg: #090A09;
+  --surface: #1C1E1A;
+  --surface-2: #252720;
+  --ink: #F5F5EF;
+  --muted: #A6A99F;
+  --lime: #C6FF00;
+  --line: #353830;
+  color-scheme: dark;
+}
+
 @layer base {
   html {
     scroll-behavior: smooth;
-    background-color: #05070e;
+    background-color: var(--bg);
+    color: var(--ink);
+  }
+  body {
+    background-color: var(--bg);
+    color: var(--ink);
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body {
+    transition: none;
   }
 }
 

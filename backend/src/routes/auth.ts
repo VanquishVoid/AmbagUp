@@ -59,13 +59,15 @@ function handle(action: (req: Request, res: Response) => Promise<void>) {
 }
 
 function toSafeUser(user: UserRecord) {
+  const normalizedPrivacy = normalizePrivacySettings(user.privacySettings);
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     avatarColor: user.avatarColor,
     avatarUrl: user.avatarUrl ?? null,
-    privacySettings: normalizePrivacySettings(user.privacySettings),
+    privacySettings: normalizedPrivacy,
+    themePreference: normalizedPrivacy.themePreference ?? "system",
     gcashQr: {
       qrUrl: user.gcashQrUrl ?? null,
       accountName: user.gcashAccountName ?? null,
@@ -387,6 +389,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       avatarColor,
       avatarUrl,
       privacySettings,
+      themePreference,
       gcashQrUrl,
       gcashAccountName,
       gcashNumber,
@@ -462,6 +465,20 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
         ...(typeof p.hideEmail === "boolean" ? { hideEmail: p.hideEmail } : {}),
         ...(typeof p.showAvatar === "boolean" ? { showAvatar: p.showAvatar } : {}),
         ...(typeof p.showActivityStats === "boolean" ? { showActivityStats: p.showActivityStats } : {}),
+        ...(p.themePreference === "light" || p.themePreference === "dark" || p.themePreference === "system"
+          ? { themePreference: p.themePreference }
+          : {}),
+      };
+    }
+
+    if (themePreference !== undefined) {
+      if (themePreference !== "light" && themePreference !== "dark" && themePreference !== "system") {
+        res.status(400).json({ error: "Invalid theme preference. Choose light, dark, or system." });
+        return;
+      }
+      validatedPrivacy = {
+        ...(validatedPrivacy ?? {}),
+        themePreference,
       };
     }
 

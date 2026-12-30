@@ -69,7 +69,7 @@
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--surface-2, var(--bg));
   color: var(--ink);
   font: 600 14px/1.3 DM, sans-serif;
 }
@@ -462,7 +462,7 @@
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--surface-2, var(--bg));
   color: var(--ink);
   font: 600 14px/1.3 DM, sans-serif;
 }

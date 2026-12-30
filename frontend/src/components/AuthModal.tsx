@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Eye, EyeOff, Moon, Sun, X } from "lucide-react";
+import { useTheme } from "./ThemeProvider";
 import Wordmark from "./Wordmark";
 import "./auth.css";
 
@@ -80,8 +81,8 @@ function Foil({ view }: { view: View }) {
 export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
+  const { isDark: dark, toggleLightDark } = useTheme();
   const [view, setView] = useState<View>("login");
-  const [dark, setDark] = useState(false);
   const [avatarColor, setColor] = useState(colors.Sky);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -207,7 +208,6 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
 
   useEffect(() => {
     if (!isOpen) return;
-    setDark(window.matchMedia("(prefers-color-scheme: dark)").matches);
     dialog.current?.showModal();
     dialog.current?.querySelector<HTMLElement>("h2")?.focus();
     return () => request.current?.abort();
@@ -404,7 +404,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated }: AuthModa
         <Foil view={view} />
         <div className="auth-panel">
           <div className="auth-tools">
-            <button aria-label={dark ? "Use light theme" : "Use dark theme"} onClick={() => setDark(!dark)}>
+            <button aria-label={dark ? "Use light theme" : "Use dark theme"} onClick={() => toggleLightDark()}>
               {dark ? <Sun /> : <Moon />}
             </button>
             <button aria-label="Close" onClick={onClose}>

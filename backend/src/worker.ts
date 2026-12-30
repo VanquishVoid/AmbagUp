@@ -63,6 +63,7 @@ interface PrivacySettings {
   hideEmail: boolean;
   showAvatar: boolean;
   showActivityStats: boolean;
+  themePreference?: "light" | "dark" | "system";
 }
 
 const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
@@ -70,6 +71,7 @@ const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   hideEmail: true,
   showAvatar: true,
   showActivityStats: true,
+  themePreference: "system",
 };
 
 function normalizePrivacySettings(
@@ -78,12 +80,17 @@ function normalizePrivacySettings(
 ): PrivacySettings {
   const src = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   const vis = src.profileVisibility;
+  const theme = src.themePreference;
   return {
     profileVisibility: vis === "restricted" || vis === "members" ? vis : base.profileVisibility,
     hideEmail: typeof src.hideEmail === "boolean" ? src.hideEmail : base.hideEmail,
     showAvatar: typeof src.showAvatar === "boolean" ? src.showAvatar : base.showAvatar,
     showActivityStats:
       typeof src.showActivityStats === "boolean" ? src.showActivityStats : base.showActivityStats,
+    themePreference:
+      theme === "light" || theme === "dark" || theme === "system"
+        ? theme
+        : base.themePreference ?? "system",
   };
 }
 
@@ -369,13 +376,15 @@ function verifyToken(env: WorkerEnv, token: string): SessionPayload | null {
 }
 
 function toSafeUser(row: DbUserRow) {
+  const normalizedPrivacy = normalizePrivacySettings(row.privacy_settings);
   return {
     id: row.id,
     email: row.email,
     name: row.name,
     avatarColor: row.avatar_color,
     avatarUrl: row.avatar_url ?? null,
-    privacySettings: normalizePrivacySettings(row.privacy_settings),
+    privacySettings: normalizedPrivacy,
+    themePreference: normalizedPrivacy.themePreference ?? "system",
     gcashQr: {
       qrUrl: row.gcash_qr_url ?? null,
       accountName: row.gcash_account_name ?? null,
@@ -956,6 +965,8 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       if (!check.valid) return json({ error: check.error }, 400);
       patch.gcash_number = check.value;
     }
+    let mergedPrivacyBase = normalizePrivacySettings(user.privacy_settings);
+    let privacyTouched = false;
     if (body.privacySettings !== undefined) {
       if (!body.privacySettings || typeof body.privacySettings !== "object" || Array.isArray(body.privacySettings)) {
         return json({ error: "Invalid privacy settings payload." }, 400);
@@ -964,7 +975,18 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       if (p.profileVisibility !== undefined && p.profileVisibility !== "members" && p.profileVisibility !== "restricted") {
         return json({ error: "Invalid profile visibility option." }, 400);
       }
-      patch.privacy_settings = normalizePrivacySettings(p, normalizePrivacySettings(user.privacy_settings));
+      mergedPrivacyBase = normalizePrivacySettings(p, mergedPrivacyBase);
+      privacyTouched = true;
+    }
+    if (body.themePreference !== undefined) {
+      if (body.themePreference !== "light" && body.themePreference !== "dark" && body.themePreference !== "system") {
+        return json({ error: "Invalid theme preference. Choose light, dark, or system." }, 400);
+      }
+      mergedPrivacyBase = { ...mergedPrivacyBase, themePreference: body.themePreference };
+      privacyTouched = true;
+    }
+    if (privacyTouched) {
+      patch.privacy_settings = mergedPrivacyBase;
     }
     let updated = user;
     if (Object.keys(patch).length > 0) {

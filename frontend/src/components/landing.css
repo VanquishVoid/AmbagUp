@@ -166,12 +166,12 @@
 .slip span { opacity: .5; font-size: .75em; }
 .slip strong { margin-left: auto; }
 .sum { font-size: clamp(22px,2vw,38px); text-transform: uppercase; border: 0; background: var(--lime); }
-.draft { width: min(92%,460px); padding: 32px; margin: auto; border-radius: 16px; background: #f9f8f2; }
+.draft { width: min(92%,460px); padding: 32px; margin: auto; border-radius: 16px; background: var(--surface, #f9f8f2); color: var(--ink, #12130f); border: 1px solid var(--line, #d7d8ce); }
 .draft::backdrop { background: #000a; backdrop-filter: blur(6px); }
-.dismiss { position: absolute; right: 18px; top: 18px; }
+.dismiss { position: absolute; right: 18px; top: 18px; color: var(--ink, #12130f); }
 .draft h2 { font-size: 48px; letter-spacing: -.03em; }
 .draft p, .draft label { display: block; margin: 18px 0; font-size: 16px; }
-.draft input { display: block; padding: 10px; width: 100%; margin-top: 6px; border: 1px solid #888; border-radius: 6px; }
+.draft input { display: block; padding: 10px; width: 100%; margin-top: 6px; border: 1px solid var(--line, #888); border-radius: 6px; background: var(--surface-2, transparent); color: var(--ink, #12130f); }
 body:has(dialog[open]) { overflow: hidden; }
 
 @keyframes slam { from { opacity: 0; transform: translateY(-80%) scaleY(1.35); } 60% { transform: scaleY(.9); } }

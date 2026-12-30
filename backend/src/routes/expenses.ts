@@ -1,3 +1,6 @@
+import { correctionParams,correctionFailure } from "../services/expenseChanges";
+import { createRateLimiter } from "../middleware/auth";
+import { splitExpense } from "../services/splits";
 import { Response, Router } from "express";
 import { supabaseAdmin } from "../lib/supabase";
 import {
@@ -8,29 +11,6 @@ import {
 } from "../middleware/auth";
 
 const router = Router();
-
-/**
- * Divides a positive amount into exact cent-accurate equal shares across member IDs
- * so that the sum of shares matches totalAmount exactly (required by dashboard balance math).
- */
-export function buildEqualSplits(
-  memberIds: string[],
-  totalAmount: number
-): Record<string, number> {
-  const uniqueIds = Array.from(new Set(memberIds));
-  const totalCents = Math.round(totalAmount * 100);
-  const count = uniqueIds.length;
-  const baseCents = Math.floor(totalCents / count);
-  let remainder = totalCents - baseCents * count;
-
-  const splits: Record<string, number> = {};
-  for (const id of uniqueIds) {
-    const shareCents = baseCents + (remainder > 0 ? 1 : 0);
-    if (remainder > 0) remainder--;
-    splits[id] = shareCents / 100;
-  }
-  return splits;
-}
 
 /**
  * POST /api/expenses
@@ -83,25 +63,22 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res: Response) =
   }
 
   try {
-    const { data: memberRows, error: membersErr } = await db
+    const { data: memberRows, error: membersErr, count } = await db
       .from("room_members")
-      .select("user_id")
+      .select("user_id", {count:"exact"})
       .eq("room_id", cleanRoomId);
 
-    if (membersErr) {
+    if (membersErr || !memberRows || count!==memberRows.length) {
       sendApiError(res, 503, "DB_UNAVAILABLE", "Could not load group members to split the expense.");
       return;
     }
 
     const memberIds = (memberRows ?? []).map((row) => String(row.user_id));
-    if (!memberIds.includes(user.id)) {
-      memberIds.push(user.id);
+    if (!memberIds.includes(user.id) || (paidBy !== undefined && paidBy !== user.id)) {
+      return void sendApiError(res,403,"INVALID_PAYER","You can only record your own expenses.");
     }
-
-    const resolvedPaidBy =
-      typeof paidBy === "string" && memberIds.includes(paidBy.trim())
-        ? paidBy.trim()
-        : user.id;
+    const split = splitExpense(memberIds,parsedTotal,req.body.splitMode,req.body.shares);
+    if (!split) return void sendApiError(res,400,"INVALID_SPLIT","Check the members and split totals.");
     const cleanDate =
       typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())
         ? date.trim()
@@ -124,7 +101,7 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res: Response) =
       )
     );
 
-    const splits = buildEqualSplits(memberIds, roundedTotal);
+
     const confirmedAt = new Date().toISOString();
 
     const { data: created, error: insertErr } = await db
@@ -132,15 +109,15 @@ router.post("/", requireAuth, async (req: AuthenticatedRequest, res: Response) =
       .insert({
         room_id: cleanRoomId,
         created_by: user.id,
-        paid_by: resolvedPaidBy,
+        paid_by: user.id,
         confirmed_by: user.id,
         confirmed_at: confirmedAt,
         expense_date: cleanDate,
         category: cleanCategory,
         title: cleanTitle,
         total_amount: roundedTotal,
-        split_mode: "equal",
-        splits,
+        split_mode: split.mode,
+        splits: split.splits,
       })
       .select("id, room_id, title, total_amount, paid_by, confirmed_by, confirmed_at, expense_date, category, created_at")
       .single();
@@ -278,7 +255,7 @@ router.patch("/:id", requireAuth, async (req: AuthenticatedRequest, res: Respons
       if (!splitMemberIds.includes(user.id)) splitMemberIds.push(user.id);
     }
 
-    const nextSplits = buildEqualSplits(splitMemberIds, roundedTotal);
+    const nextSplits = splitExpense(splitMemberIds, roundedTotal, "equal")?.splits ?? {};
     const nowIso = new Date().toISOString();
 
     const { data: updated, error: updateErr } = await db
@@ -410,4 +387,15 @@ router.delete("/:id", requireAuth, async (req: AuthenticatedRequest, res: Respon
   }
 });
 
+router.post("/:id/correction",requireAuth,createRateLimiter({windowMs:60000,maxRequests:25,message:"Wait before editing again."}),async(req:AuthenticatedRequest,res:Response)=>{
+ res.set("Cache-Control","private, no-store");
+ const params=correctionParams(String(req.params.id),req.authUser!.id,req.body);
+ if(!params)return void sendApiError(res,400,"INVALID_CORRECTION","Check the date, total and split amounts.");
+ const result=await supabaseAdmin?.rpc("correct_expense",params);
+ if(!result||result.error)return void sendApiError(res,503,"CORRECTION_UNAVAILABLE","Could not save the correction.");
+ const failure=correctionFailure(result.data);
+ if(failure)return void sendApiError(res,failure.status,failure.code,failure.message);
+ req.app.get("io")?.to("room:"+params.p_room).emit("room_changed");
+ res.json(result.data);
+});
 export default router;

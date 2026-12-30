@@ -1,5 +1,6 @@
 "use client";
 
+import {PrivateProof,prepareProof} from "./PrivateProof";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -16,6 +17,8 @@ import "./receipt-scan.css";
 import "./group-ai.css";
 
 interface PaymentItem {
+  expenseId?:string|null;
+  hasProof?:boolean;
   id: string;
   userId: string | null;
   submittedByName: string;
@@ -35,6 +38,7 @@ interface PaymentItem {
 }
 
 interface RepaymentsPanelProps {
+  initialExpenseId?:string;
   expenses: Array<{ id?: string; title: string; mine?: boolean; date: string }>;
   roomId: string;
   demo?: boolean;
@@ -45,6 +49,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const ALLOWED_MIME = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
 
 export default function RepaymentsPanel({
+  initialExpenseId="",
   expenses,
   roomId,
   demo = false,
@@ -68,15 +73,13 @@ export default function RepaymentsPanel({
 
   // Editable proof / manual repayment fields
   const [amount, setAmount] = useState("");
-  const [expenseId, setExpenseId] = useState("");
+  const [expenseId, setExpenseId] = useState(initialExpenseId);
   const [paymentMethod, setPaymentMethod] = useState("");
   const [referenceNumber, setReferenceNumber] = useState("");
   const [payerName, setPayerName] = useState("");
   const [recipientName, setRecipientName] = useState("");
   const [transactionDate, setTransactionDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [transactionTime, setTransactionTime] = useState("");
-  const [transactionStatus, setTransactionStatus] = useState("");
-  const [proofHash, setProofHash] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [uncertainFields, setUncertainFields] = useState<string[]>([]);
   const [confidence, setConfidence] = useState<"high" | "medium" | "low" | null>(null);
@@ -87,7 +90,10 @@ export default function RepaymentsPanel({
   const [rejectReason, setRejectReason] = useState("");
   const [reviewingId, setReviewingId] = useState<string | null>(null);
 
-  async function loadPayments() {
+  const latestLoad = useRef(0);
+  const [syncFailed,setSyncFailed] = useState(false);
+  async function loadPayments(quiet=false) {
+    const sequence = ++latestLoad.current;
     if (demo) {
       setLoadingList(false);
       setCanReview(true);
@@ -117,27 +123,35 @@ export default function RepaymentsPanel({
 
     const token = localStorage.getItem("ambagup_token");
     if (!token) {
-      setLoadingList(false);
+      setPayments([]);setCanReview(false);setLoadingList(false);
       return;
     }
-    setLoadingList(true);
+    if (!quiet) setLoadingList(true);
     try {
       const res = await fetch(`/api/payments?roomId=${encodeURIComponent(roomId)}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}` }, signal:AbortSignal.timeout(8000),
       });
       const body = await res.json().catch(() => null);
-      if (res.ok && body?.success) {
+      if(sequence!==latestLoad.current) return;
+      if (!res.ok || !body?.success) throw Error();
+      setSyncFailed(false);
+      if (body.success) {
         setPayments(body.payments ?? []);
         setCanReview(Boolean(body.permissions?.canReviewRepayments));
         setCurrentUserId(body.permissions?.currentUserId ?? null);
       }
+    } catch {
+      if (sequence===latestLoad.current){setPayments([]);setCanReview(false);setSyncFailed(true);}
     } finally {
-      setLoadingList(false);
+      if (sequence===latestLoad.current) setLoadingList(false);
     }
   }
 
   useEffect(() => {
     loadPayments();
+    if (demo) return;
+    const timer = setInterval(()=>{ if (!document.hidden) void loadPayments(true); },10000);
+    return ()=>clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, demo]);
 
@@ -165,16 +179,27 @@ export default function RepaymentsPanel({
   }
 
   function clearFile() {
+    setShowForm(false);
+    setAmount("");
+    setReferenceNumber("");
+    setPaymentMethod("");
+    setPayerName("");
+    setRecipientName("");
+    setTransactionDate(new Date().toISOString().slice(0,10));
+    setTransactionTime("");
+    setWarnings([]);
+    setUncertainFields([]);
+    setConfidence(null);
+    setPossibleDuplicate(false);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(null);
     setPreviewUrl(null);
-    setProofHash(null);
     if (fileRef.current) fileRef.current.value = "";
     if (cameraRef.current) cameraRef.current.value = "";
   }
 
   async function handleExtractProof() {
-    if (!file || scanning) return;
+    if (!file || scanning || submitting) return;
     setError("");
     setNotice("");
 
@@ -199,7 +224,7 @@ export default function RepaymentsPanel({
       const res = await fetch("/api/ai/scan-payment-proof", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
-        body: form,
+        body: form, signal: AbortSignal.timeout(55000),
       });
 
       const body = await res.json().catch(() => null);
@@ -213,16 +238,14 @@ export default function RepaymentsPanel({
       }
 
       const d = body.data;
-      setAmount(d.amount !== null ? String(d.amount) : "");
+      setAmount(d.currency === "PHP" && d.amount != null ? String(d.amount) : "");
       setPaymentMethod(d.paymentMethod ?? "");
       setReferenceNumber(d.referenceNumber ?? "");
       setPayerName(d.payerName ?? "");
       setRecipientName(d.recipientName ?? "");
       setTransactionDate(d.date ?? new Date().toISOString().slice(0, 10));
       setTransactionTime(d.time ?? "");
-      setTransactionStatus(d.transactionStatus ?? "");
-      setProofHash(d.proofHash ?? null);
-      setWarnings(d.warnings ?? []);
+      setWarnings(d.currency === "PHP" ? d.warnings ?? [] : [...(d.warnings ?? []), "Check the currency and enter the amount received in PHP."]);
       setUncertainFields(d.uncertainFields ?? []);
       setConfidence(d.confidence ?? null);
       setPossibleDuplicate(Boolean(d.possibleDuplicate));
@@ -236,7 +259,7 @@ export default function RepaymentsPanel({
   }
 
   async function handleSubmitRepayment() {
-    if (submitting) return;
+    if (submitting || scanning) return;
     if (!demo && !expenseId) {
       setError("Choose the expense you’re repaying.");
       return;
@@ -284,7 +307,9 @@ export default function RepaymentsPanel({
 
     setSubmitting(true);
     try {
+      const proofImage=file?await prepareProof(file):undefined;
       const res = await fetch("/api/payments", {
+        signal:AbortSignal.timeout(12000),
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -300,12 +325,7 @@ export default function RepaymentsPanel({
           recipientName: recipientName.trim() || null,
           transactionDate: transactionDate || null,
           transactionTime: transactionTime.trim() || null,
-          proofHash,
-          extractedMetadata: {
-            confidence,
-            transactionStatus: transactionStatus || null,
-            uncertainFields,
-          },
+          proofImage,
         }),
       });
 
@@ -320,15 +340,10 @@ export default function RepaymentsPanel({
           ? "Submitted as Pending Review (flagged as possible duplicate for Treasurer check)."
           : "Repayment submitted as Pending Review. Balances update only after Treasurer approval."
       );
-      setShowForm(false);
       clearFile();
-      setAmount("");
-      setReferenceNumber("");
-      setWarnings([]);
-      setUncertainFields([]);
-      setConfidence(null);
-      setPossibleDuplicate(false);
       await loadPayments();
+    } catch {
+      setError("Submission not confirmed. Check the list before retrying. For large images, crop the screenshot to the transaction.");
     } finally {
       setSubmitting(false);
     }
@@ -371,7 +386,7 @@ export default function RepaymentsPanel({
     setReviewingId(paymentId);
     try {
       const res = await fetch(`/api/payments/${encodeURIComponent(paymentId)}/review`, {
-        method: "PATCH",
+        method: "PATCH",signal:AbortSignal.timeout(12000),
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
@@ -395,6 +410,9 @@ export default function RepaymentsPanel({
       );
       await loadPayments();
       await onRepaymentUpdated();
+    } catch {
+      setError("Review not confirmed. Refresh before retrying.");
+      await loadPayments();
     } finally {
       setReviewingId(null);
     }
@@ -455,17 +473,21 @@ export default function RepaymentsPanel({
             </button>
           </div>
         ) : (
-          <div className="rscan-thumb-strip">
+          <div className="proofAttachment">
+            <small>Only you and current owners or treasurers can open the submitted image. It is deleted when approved or rejected. AI extraction sends the image to Gemini.</small>
+            <div className="rscan-thumb-strip">
             {previewUrl && <img src={previewUrl} alt="Payment proof preview" />}
             <div className="rscan-preview-info">
-              <strong>{file.name}</strong>
+              <b>{file.name}</b>
               <small>JPG/PNG/WebP · Ready for Gemini extraction</small>
             </div>
+            </div>
             <div className="gai-actions">
+              <button type="button" className="gai-btn-secondary" disabled={scanning||submitting} onClick={()=>setShowForm(true)}>Enter details without AI</button>
               <button
                 type="button"
                 className="gai-btn-primary"
-                disabled={scanning}
+                disabled={scanning||submitting}
                 onClick={handleExtractProof}
               >
                 {scanning ? (
@@ -478,7 +500,7 @@ export default function RepaymentsPanel({
                   </>
                 )}
               </button>
-              <button type="button" className="gai-btn-secondary" onClick={clearFile}>
+              <button type="button" aria-label="Remove proof" className="gai-btn-secondary" disabled={scanning||submitting} onClick={clearFile}>
                 <Trash2 size={14} />
               </button>
             </div>
@@ -595,7 +617,7 @@ export default function RepaymentsPanel({
               <button
                 type="button"
                 className="gai-btn-primary"
-                disabled={submitting}
+                disabled={submitting || scanning}
                 onClick={handleSubmitRepayment}
               >
                 {submitting ? (
@@ -616,6 +638,7 @@ export default function RepaymentsPanel({
         )}
       </div>
 
+      {syncFailed && <button type="button" onClick={()=>loadPayments()}>Repayments may be outdated · Retry</button>}
       {error && (
         <div className="rscan-alert rscan-alert-error" role="alert">
           <div className="rscan-alert-head">
@@ -649,10 +672,12 @@ export default function RepaymentsPanel({
           payments.map((p) => {
             const badgeClass =
               p.status === "verified" ? "approved" : p.status === "rejected" ? "rejected" : "pending";
+            const bill=expenses.find(e=>e.id===p.expenseId);
             const canAct = canReview && p.status === "pending" && p.userId !== currentUserId;
 
             return (
               <div key={p.id} className="gai-payment-card">
+                {bill&&<b>{bill.title} · {bill.date.slice(0,10)}</b>}
                 <div className="gai-row-between">
                   <div>
                     <strong>₱{p.amount.toLocaleString("en-PH", { minimumFractionDigits: 2 })}</strong>
@@ -665,6 +690,7 @@ export default function RepaymentsPanel({
                   <span className={`gai-status ${badgeClass}`}>{p.statusLabel}</span>
                 </div>
 
+                {p.hasProof && reviewingId!==p.id && p.status==="pending" && (canAct||p.userId===currentUserId) && <PrivateProof id={p.id}/>}
                 {(p.recipientName || p.transactionDate) && (
                   <small>
                     {p.recipientName ? `To: ${p.recipientName}` : ""}

@@ -436,7 +436,7 @@ export function createAiRouter(deps: AiRouterDeps = {}): Router {
           roomId,
           imageBuffer: req.file!.buffer,
           mimeType: validatedImage.mimeType,
-          proofHash: validatedImage.sha256,
+          proofHash: validatedImage.sha256, userId:user.id,
           invoker: deps.proofInvoker,
         });
 

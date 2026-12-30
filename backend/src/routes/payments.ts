@@ -1,3 +1,6 @@
+import {paymentView,proofMetadata,proofFingerprint} from "../services/expenseChanges";
+import { createRateLimiter } from "../middleware/auth";
+import { ReviewError, reviewedPayment, reviewParams } from "../services/repaymentReview";
 import { RequestHandler, Response, Router } from "express";
 import { supabaseAdmin } from "../lib/supabase";
 import {
@@ -11,6 +14,7 @@ import {
 export type PaymentStatusLabel = "Pending Review" | "Approved" | "Rejected";
 
 export interface PaymentRecordView {
+  hasProof?:boolean;
   id: string;
   roomId: string;
   expenseId: string | null;
@@ -36,7 +40,7 @@ export interface PaymentsRepository {
   canRepay?(roomId: string, expenseId: string | null, userId: string | null, amount: number): Promise<boolean>;
   listByRoom(roomId: string): Promise<PaymentRecordView[]>;
   findById(paymentId: string): Promise<PaymentRecordView | null>;
-  checkDuplicate(roomId: string, referenceNumber: string | null, proofHash: string | null): Promise<boolean>;
+  checkDuplicate(roomId: string, referenceNumber: string | null, proofHash: string | null,userId:string): Promise<boolean>;
   createPending(input: {
     roomId: string;
     userId: string;
@@ -95,7 +99,7 @@ const supabasePaymentsRepo: PaymentsRepository = {
     const { data, error } = await db
       .from("payments")
       .select(
-        "id, room_id, expense_id, user_id, amount, reference_number, payment_method, payer_name, recipient_name, transaction_date, transaction_time, status, verified_by, verified_at, rejection_reason, created_at"
+        "id, has_proof, room_id, expense_id, user_id, amount, reference_number, payment_method, payer_name, recipient_name, transaction_date, transaction_time, status, verified_by, verified_at, rejection_reason, created_at"
       )
       .eq("room_id", roomId)
       .order("created_at", { ascending: false });
@@ -118,11 +122,11 @@ const supabasePaymentsRepo: PaymentsRepository = {
     }
 
     return data.map((row) => ({
-      id: String(row.id),
+      hasProof:!!row.has_proof,id: String(row.id),
       roomId: String(row.room_id),
       expenseId: row.expense_id ? String(row.expense_id) : null,
       userId: row.user_id ? String(row.user_id) : null,
-      submittedByName: (row.user_id && names.get(String(row.user_id))) || row.payer_name || "Member",
+      submittedByName: (row.user_id && names.get(String(row.user_id))) || "Member",
       amount: Number(row.amount),
       referenceNumber: row.reference_number ?? null,
       paymentMethod: row.payment_method ?? null,
@@ -178,7 +182,7 @@ const supabasePaymentsRepo: PaymentsRepository = {
     };
   },
 
-  async checkDuplicate(roomId, referenceNumber, proofHash) {
+  async checkDuplicate(roomId, referenceNumber, proofHash,userId) {
     const db = supabaseAdmin;
     if (!db) return false;
     const checks = [];
@@ -187,8 +191,8 @@ const supabasePaymentsRepo: PaymentsRepository = {
         db
           .from("payments")
           .select("id")
-          .eq("room_id", roomId)
-          .ilike("reference_number", referenceNumber)
+          .eq("room_id", roomId).eq("user_id",userId)
+          .eq("reference_number", referenceNumber)
           .limit(1)
       );
     }
@@ -197,7 +201,7 @@ const supabasePaymentsRepo: PaymentsRepository = {
         db
           .from("payments")
           .select("id")
-          .eq("room_id", roomId)
+          .eq("room_id", roomId).eq("user_id",userId)
           .eq("proof_hash", proofHash)
           .limit(1)
       );
@@ -225,7 +229,7 @@ const supabasePaymentsRepo: PaymentsRepository = {
         transaction_date: input.transactionDate,
         transaction_time: input.transactionTime,
         proof_hash: input.proofHash,
-        extracted_metadata: input.extractedMetadata,
+        has_proof:!!input.extractedMetadata.privateImage,extracted_metadata: input.extractedMetadata,
         status: "pending", // ALWAYS Pending Review until Treasurer approves
       })
       .select(
@@ -233,6 +237,7 @@ const supabasePaymentsRepo: PaymentsRepository = {
       )
       .single();
 
+    if(error?.code==="23505")throw new Error("DUPLICATE_PROOF");
     if (error || !data) throw new Error("PAYMENT_CREATE_FAILED");
 
     return {
@@ -262,25 +267,10 @@ const supabasePaymentsRepo: PaymentsRepository = {
     const db = supabaseAdmin;
     if (!db) throw new Error("DB_UNAVAILABLE");
 
-    const nextStatus = input.decision === "approve" ? "verified" : "rejected";
-    const now = new Date().toISOString();
-
-    const { data, error } = await db
-      .from("payments")
-      .update({
-        status: nextStatus,
-        verified_by: input.reviewerId,
-        verified_at: now,
-        rejection_reason: input.decision === "reject" ? input.rejectionReason : null,
-      })
-      .eq("id", input.paymentId)
-      .eq("status", "pending")
-      .select(
-        "id, room_id, expense_id, user_id, amount, reference_number, payment_method, payer_name, recipient_name, transaction_date, transaction_time, status, verified_by, verified_at, rejection_reason, created_at"
-      )
-      .single();
-
-    if (error || !data) throw new Error("PAYMENT_REVIEW_FAILED");
+    const params = reviewParams(input.paymentId, input.reviewerId, input.decision, input.rejectionReason);
+    const result = await db.rpc("review_repayment", params);
+    if (result.error) throw new ReviewError();
+    const data = reviewedPayment(result.data, params);
 
     return {
       id: String(data.id),
@@ -295,11 +285,11 @@ const supabasePaymentsRepo: PaymentsRepository = {
       recipientName: data.recipient_name ?? null,
       transactionDate: data.transaction_date ?? null,
       transactionTime: data.transaction_time ?? null,
-      status: nextStatus,
-      statusLabel: toStatusLabel(nextStatus),
+      status: data.status,
+      statusLabel: toStatusLabel(data.status),
       verifiedBy: input.reviewerId,
       verifiedByName: input.reviewerName,
-      verifiedAt: now,
+      verifiedAt: data.verified_at,
       rejectionReason: data.rejection_reason ?? null,
       createdAt: String(data.created_at),
     };
@@ -331,6 +321,14 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
   const roomAccessChecker = deps.roomAccessChecker ?? verifyRoomAccess;
   const repo = deps.repo ?? supabasePaymentsRepo;
 
+  const proofLimit=createRateLimiter({windowMs:60000,maxRequests:40,message:"Wait before requesting proof again."});
+  router.get("/:id/proof",authMiddleware,proofLimit,async(req:AuthenticatedRequest,res:Response)=>{
+    res.set("Cache-Control","private, no-store");
+    const result=await supabaseAdmin?.rpc("read_payment_proof",{p_payment:req.params.id,p_user:req.authUser!.id});
+    if(!result||result.error)return void sendApiError(res,503,"PROOF_UNAVAILABLE","Could not load proof.");
+    if(!result.data)return void sendApiError(res,404,"NO_PROOF","No accessible pending proof.");
+    res.json({image:result.data});
+  });
   // GET /api/payments?roomId=...
   router.get("/", authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     res.set("Cache-Control", "private, no-store");
@@ -361,7 +359,7 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
       const payments = await repo.listByRoom(roomId);
       res.status(200).json({
         success: true,
-        payments,
+        payments:payments.map(p=>paymentView(p,user.id,access.role)),
         permissions: {
           currentUserId: user.id,
           role: access.role ?? "member",
@@ -374,7 +372,7 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
   });
 
   // POST /api/payments — Member submits repayment (ALWAYS starts as Pending Review)
-  router.post("/", authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+  router.post("/", authMiddleware, proofLimit, async (req: AuthenticatedRequest, res: Response) => {
     res.set("Cache-Control", "private, no-store");
     const user = req.authUser;
     if (!user) {
@@ -431,25 +429,20 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
       typeof body.transactionTime === "string" && body.transactionTime.trim()
         ? body.transactionTime.trim().slice(0, 20)
         : null;
-    const proofHash =
-      typeof body.proofHash === "string" && body.proofHash.trim()
-        ? body.proofHash.trim().slice(0, 64)
-        : null;
     const expenseId =
       typeof body.expenseId === "string" && body.expenseId.trim()
         ? body.expenseId.trim()
         : null;
-    const extractedMetadata =
-      body.extractedMetadata && typeof body.extractedMetadata === "object" && !Array.isArray(body.extractedMetadata)
-        ? (body.extractedMetadata as Record<string, unknown>)
-        : {};
+    const extractedMetadata=proofMetadata(body.proofImage);
+    const proofHash=proofFingerprint(extractedMetadata?.privateImage);
+    if(!extractedMetadata)return void sendApiError(res,400,"INVALID_PROOF","Use a smaller payment screenshot.");
 
     try {
       if (repo.canRepay && !await repo.canRepay(roomId, expenseId, user.id, roundedAmount)) {
         sendApiError(res, 400, "INVALID_SHARE", "Select an expense and enter an amount within your outstanding share.");
         return;
       }
-      const possibleDuplicate = await repo.checkDuplicate(roomId, referenceNumber, proofHash);
+      const possibleDuplicate = await repo.checkDuplicate(roomId, referenceNumber, proofHash,user.id);
       const created = await repo.createPending({
         roomId,
         userId: user.id,
@@ -471,7 +464,7 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
           roomId,
           user.id,
           user.name,
-          `${user.name} submitted a ₱${roundedAmount.toFixed(2)} repayment${paymentMethod ? ` via ${paymentMethod}` : ""} for Treasurer review.`,
+          `${user.name} submitted a ₱${roundedAmount.toFixed(2)} repayment for Treasurer review.`,
           "payment"
         )
         .catch(() => {});
@@ -484,7 +477,8 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
           ? ["A payment with the same reference number or screenshot already exists in this group. Treasurer should double-check before approving."]
           : [],
       });
-    } catch {
+    } catch (err) {
+      if(err instanceof Error&&err.message==="DUPLICATE_PROOF")return void sendApiError(res,409,"DUPLICATE_PROOF","This proof is already pending for this bill.");
       sendApiError(res, 500, "PAYMENT_CREATE_FAILED", "Could not submit your repayment. Please try again.");
     }
   });
@@ -575,11 +569,6 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
           return;
         }
 
-        if (decision === "approve" && repo.canRepay &&
-            !await repo.canRepay(existing.roomId, existing.expenseId, existing.userId, existing.amount)) {
-          sendApiError(res, 409, "INVALID_SHARE", "Cannot confirm the outstanding share for this repayment.");
-          return;
-        }
         const updated = await repo.review({
           paymentId,
           reviewerId: user.id,
@@ -594,8 +583,8 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
             user.id,
             user.name,
             decision === "approve"
-              ? `Treasurer ${user.name} approved ₱${updated.amount.toFixed(2)} repayment from ${updated.submittedByName}.`
-              : `Treasurer ${user.name} rejected ₱${updated.amount.toFixed(2)} repayment from ${updated.submittedByName}: ${cleanReason}`,
+              ? `Treasurer ${user.name} approved ₱${updated.amount.toFixed(2)} repayment.`
+              : `Treasurer ${user.name} rejected ₱${updated.amount.toFixed(2)} repayment.`,
             "system"
           )
           .catch(() => {});
@@ -604,8 +593,9 @@ export function createPaymentsRouter(deps: PaymentsRouterDeps = {}): Router {
           success: true,
           payment: updated,
         });
-      } catch {
-        sendApiError(res, 500, "PAYMENT_REVIEW_FAILED", "Could not update repayment status. Please try again.");
+      } catch (err) {
+        const failure = err instanceof ReviewError ? err : new ReviewError();
+        sendApiError(res, failure.status, failure.code, failure.message);
       }
     }
   );

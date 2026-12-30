@@ -1,3 +1,6 @@
+import { verifyRoomAccess } from "./middleware/auth";
+import { verifySessionToken } from "./utils/authCrypto";
+import { userRepository } from "./repositories/userRepository";
 import "dotenv/config";
 import cors from "cors";
 import dashboard, { createGroup } from "./routes/dashboard";
@@ -35,6 +38,8 @@ app.get("/api/dashboard", dashboard);
 app.post("/api/groups", createGroup);
 
 const io = new Server(server, {
+  addTrailingSlash: false,
+  maxHttpBufferSize: 8192,
   cors: {
     origin: FRONTEND_URL,
     methods: ["GET", "POST"],
@@ -85,6 +90,7 @@ app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
     service: "ambagup-backend",
+    ...(process.env.LOCAL_FIXTURE === "1" && process.env.SUPABASE_URL === "http://127.0.0.1:55486" ? {localFixture:true} : {}),
     supabaseConfigured: isSupabaseConfigured,
     emailConfigured: isEmailProviderConfigured(),
     geminiConfigured: Boolean(geminiKey && geminiKey !== "your_api_key_here"),
@@ -97,7 +103,8 @@ app.get("/api/trips", (_req, res) => {
   res.json({ trips: sampleTrips });
 });
 
-// Real-time Group Chat sockets (authenticated + room-membership verified)
+// Broadcast invalidations and real-time Group Chat sockets (authenticated + room-membership verified)
+app.set("io", io);
 attachAuthenticatedSocketHandlers(io);
 
 server.listen(PORT, process.env.BIND_HOST, () => {

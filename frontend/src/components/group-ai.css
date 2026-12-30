@@ -555,3 +555,11 @@
     grid-template-columns: 1fr;
   }
 }
+
+.proofAttachment { display:grid; gap:12px; overflow-wrap:anywhere }
+.proofAttachment .gai-actions { display:flex; flex-wrap:wrap; gap:8px }
+.proofAttachment .rscan-preview-info { min-width:0 }
+.proofAttachment button { white-space:normal; max-width:100% }
+
+.dash .gai-payment-card strong,.dash .gai-row-between > strong {font:inherit;font-size:1.15rem;font-weight:700;margin:0;text-transform:none}
+.dash .gai-payment-card > b {display:block;text-align:left;overflow-wrap:anywhere}

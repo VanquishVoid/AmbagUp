@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, ArrowRight, Plus, Search, Moon, Sun, LogOut, X, LayoutGrid, ReceiptText, Users, Eye, EyeOff, ScanLine, MessageSquareText, ShieldCheck, BarChart3, Copy, Check, Pencil, Trash2 } from "lucide-react";
+import PaymentDetails from "./PaymentDetails";
+import { Settlement, GroupActions, RoomChat, RoomTools, useActivity } from "./RoomTools";
 import Wordmark from "@/components/Wordmark";
 import ReceiptScanModal, { ConfirmedExpensePayload } from "@/components/ReceiptScanModal";
 import GroupAiChatPanel from "@/components/GroupAiChatPanel";
@@ -12,10 +14,10 @@ import "@/components/landing.css";
 import "./dashboard.css";
 import "./room.css";
 
-type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean; canEdit?: boolean };
+type Expense = { id?: string; title: string; amount: number; date: string; mine?: boolean; canEdit?: boolean; edit?: { revision: number; shares: Record<string, number> } };
 type Group = { id: string; name: string; biome: string; target_amount?: number; targetAmount?: number; inviteCode?: string | null; members: number; balance: number | null; expenses: Expense[] };
 type Profile = ProfileData;
-type Account = { name: string; profile?: Profile; groups: Group[]; roomTools?: boolean };
+type Account = { userId?: string; name: string; profile?: Profile; groups: Group[]; live?: boolean; roomTools?: boolean };
 
 const sample: Account = {
   name: "Jules",
@@ -55,16 +57,16 @@ function logout() {
 
 const covers = [["beach", "Trip"], ["foodtrip", "Food"], ["class", "Class"]];
 
-function NewGroup({ demo, close, created }: {
-  demo: boolean; close: () => void; created: (group: Group) => void;
+function NewGroup({ invite, demo, close, created }: {
+  invite: string; demo: boolean; close: () => void; created: (group: Group) => void;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
   const [name, setName] = useState("");
   const [biome, setBiome] = useState("beach");
   const [goal, setGoal] = useState("");
-  const [joining, setJoining] = useState(false);
-  const [code, setCode] = useState("");
+  const [joining, setJoining] = useState(!!invite);
+  const [code, setCode] = useState(invite);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => { modal.current?.showModal(); }, []);
@@ -104,7 +106,7 @@ function NewGroup({ demo, close, created }: {
         return;
       }
       // Only a missing route permits a second POST. An interrupted save may have succeeded.
-      let result = await post("/api/rooms", { name: draft.name, biome, targetAmount: draft.target_amount });
+      let result = await post("/api/rooms", { name: draft.name, biome, mode: draft.target_amount>0?'pool':'splitter', targetAmount: draft.target_amount });
       if (result.status === 404) result = await post("/api/groups", draft);
       const data = await result.json();
       if (result.status === 404) {
@@ -175,9 +177,11 @@ export default function Dashboard() {
   const [filter, setFilter] = useState("All");
   const [group, setGroup] = useState<Group>();
   const [creating, setCreating] = useState(false);
+  const [selectedBill, setSelectedBill] = useState("");
   const [chatGroupId, setChatGroupId] = useState<string>("");
-  const [roomTab, setRoomTab] = useState<"expenses" | "repayments" | "summary">("expenses");
-  const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual"; roomId?: string; roomName?: string }>({ open: false, mode: "scan" });
+  const [roomTab, setRoomTab] = useState<"expenses" | "chat" | "repayments" | "summary">("expenses");
+  useEffect(() => { if (roomTab !== "repayments") setSelectedBill(""); }, [roomTab]);
+  const [scanModal, setScanModal] = useState<{ open: boolean; mode: "scan" | "manual"; roomId?: string; roomName?: string; correction?: Expense }>({ open: false, mode: "scan" });
   const [newGroupMode, setNewGroupMode] = useState<"create" | "join">("create");
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupGoal, setNewGroupGoal] = useState("");
@@ -194,23 +198,50 @@ export default function Dashboard() {
   const dialog = useRef<HTMLDialogElement>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
 
+  useEffect(()=>{
+    const onSessionChange = (event:StorageEvent) => {
+      if (event.key === "ambagup_token" || event.key === null) location.reload();
+    };
+    window.addEventListener("storage",onSessionChange);
+    return ()=>window.removeEventListener("storage",onSessionChange);
+  },[]);
+  useEffect(()=>{if (!group) dialog.current?.close();},[group]);
+
+  const [invite,setInvite] = useState("");
+  const [syncError,setSyncError] = useState(false);
+  const feed = useActivity(demo ? undefined : group?.id, account?.live);
+  const latest = useRef(0);
+
+  useEffect(()=>{
+    if (!account || demo) return;
+    const refresh = () => { if (!document.hidden) void refreshDashboard(group?.id); };
+    const timer=setInterval(refresh,15000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{clearInterval(timer); document.removeEventListener("visibilitychange",refresh);};
+    // Only the room ID and session determine which snapshot to refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[!!account,demo,group?.id]);
+
   async function refreshDashboard(selectedGroupId?: string) {
     if (demo) return;
     const token = localStorage.getItem("ambagup_token");
     if (!token) return;
-    const response = await fetch("/api/dashboard", {
-      headers: { Authorization: "Bearer " + token },
-    });
-    if (response.ok) {
+    const sequence = ++latest.current;
+    try {
+      const response = await fetch("/api/dashboard", { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(10000) });
+      if (response.status === 401) { logout(); return null; }
+      if (!response.ok) throw Error();
       const next: Account = await response.json();
+      if (sequence !== latest.current) return null;
+      setSyncError(false);
       setAccount(prev => ({ ...next, profile: prev?.profile }));
       if (selectedGroupId) {
-        const updated = next.groups.find(g => g.id === selectedGroupId);
-        if (updated) {
-          setGroup(updated);
-          return updated;
-        }
+        const updated = next.groups.find(g => g.id === selectedGroupId) ?? null;
+        setGroup(current => current?.id === selectedGroupId ? (updated ?? undefined) : current);
+        return updated;
       }
+    } catch {
+      if (sequence === latest.current) setSyncError(true);
     }
     return null;
   }
@@ -380,7 +411,8 @@ export default function Dashboard() {
     const token = localStorage.getItem("ambagup_token");
     if (!token) throw new Error("Your session expired. Please sign in again.");
 
-    const response = await fetch("/api/expenses", {
+    const editing=scanModal.open?scanModal.correction:undefined;
+    const response = await fetch(editing?.id?"/api/expenses/"+encodeURIComponent(editing.id)+"/correction":"/api/expenses", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -391,6 +423,9 @@ export default function Dashboard() {
         title: payload.title,
         totalAmount: payload.totalAmount,
         date: payload.date,
+        splitMode: payload.splitMode,
+        shares: payload.shares,
+        ...(editing?{revision:editing.edit?.revision,members:feed.data?.members.map(m=>m.id)}:{}),
       }),
     });
 
@@ -399,6 +434,7 @@ export default function Dashboard() {
       throw new Error(data?.error?.message || "Could not save the expense. Please try again.");
     }
 
+    feed.retry();
     await refreshDashboard(payload.roomId);
   }
 
@@ -531,6 +567,13 @@ export default function Dashboard() {
       return;
     }
     const token = localStorage.getItem("ambagup_token");
+    const incoming = new URLSearchParams(location.hash.slice(1)).get("join")?.toUpperCase();
+    if (incoming && /^[A-Z0-9]{4,12}$/.test(incoming)) {
+      sessionStorage.setItem("ambagup_invite",incoming);
+      history.replaceState(null,"",location.pathname);
+    }
+    const pending = sessionStorage.getItem("ambagup_invite");
+    if (pending && token) {setInvite(pending); setCreating(true);}
     const signIn = "Sign in to see your groups.";
     if (!token) return setError(signIn);
     const controller = new AbortController();
@@ -877,13 +920,18 @@ export default function Dashboard() {
       </div>
       )}
     </div>
-    {creating && <NewGroup demo={demo} close={() => setCreating(false)} created={item => {
+    {!group && syncError && <button className="action" onClick={()=>refreshDashboard()}>Refresh failed · Retry</button>}
+    {creating && <NewGroup invite={invite} demo={demo} close={() => {
+      sessionStorage.removeItem("ambagup_invite"); setInvite(""); setCreating(false);
+    }} created={item => {
+      latest.current++;
+      sessionStorage.removeItem("ambagup_invite"); setInvite("");
       setAccount({ ...account, groups: [item, ...groups.filter(g => g.id !== item.id)] });
       setCreating(false);
       navigate(1);
       open(item);
     }} />}
-    <dialog ref={dialog} className="group-room-dialog ledgerRoom" aria-labelledby="group-title" onClose={() => setGroup(undefined)}>
+    <dialog ref={dialog} className="group-room-dialog ledgerRoom" aria-labelledby="group-title" onClose={() => {setGroup(undefined); setScanModal(prev=>({...prev,open:false}));}}>
       {group && <article>
         <div className="roomBar">
           <button aria-label="Back to dashboard" onClick={() => dialog.current?.close()}><ArrowRight /> Dashboard</button>
@@ -910,6 +958,9 @@ export default function Dashboard() {
               <ReceiptText size={15} />Expenses
             </button>
             {account.roomTools !== false && <>
+            <button type="button" role="tab" aria-selected={roomTab === "chat"} onClick={() => setRoomTab("chat")}>
+              <MessageSquareText size={15} />{demo?"AI Chat":"Chat"}
+            </button>
             <button type="button" role="tab" aria-selected={roomTab === "repayments"} onClick={() => setRoomTab("repayments")}>
               <ShieldCheck size={15} />Repayments
             </button>
@@ -922,21 +973,41 @@ export default function Dashboard() {
             </>}
           </div>
 
+          {syncError && <button className="action" onClick={()=>refreshDashboard(group.id)}>Balances may be outdated · Retry</button>}
+          {feed.issue && <button className="action" onClick={feed.retry}>{feed.issue} Retry</button>}
           {roomTab === "expenses" && (
             <div className="roomColumns">
               <section className="roomReceipt">
                 <div className="receiptHead"><h3>Expense ledger</h3><small>PHP / {String(group.expenses.length).padStart(2, "0")} ITEMS</small></div>
                 {expenseActionError && <p className="cg-error" role="alert" style={{ marginBottom: 12 }}>{expenseActionError}</p>}
-                {group.expenses.length ? entries(group.expenses, true) : <div className="roomEmpty"><ReceiptText />No expenses yet. Add your first bill below.</div>}
+                {group.expenses.length ? (
+                  <>
+                    {entries(group.expenses, true)}
+                    {!demo && !hidden && feed.data && group.expenses.some(e => e.edit && e.id) && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+                        {group.expenses.filter(e => e.edit && e.id).map(expense => (
+                          <button key={"corr-" + expense.id} className="roomSettle correctBill" aria-label={"Correct " + expense.title} onClick={() => setScanModal({ open: true, mode: "manual", roomId: group.id, roomName: group.name, correction: expense })}>
+                            Correct {expense.title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : <div className="roomEmpty"><ReceiptText />No expenses yet. Add your first bill below.</div>}
                 <div className="receiptFoot"><div className="dash-barcode" aria-hidden="true" /><div>Total<b>{display(spent / 100)}</b></div></div>
               </section>
               <aside className="roomAside">
                 <h3>Your breakdown</h3>
                 <div>You paid <b>{display(paid / 100)}</b></div>
                 {demo && group.balance !== null && <div>Your share <b>{display((paid - Math.round(group.balance * 100)) / 100)}</b></div>}
-                {goal > 0 && <div>Fund goal <b>{display(goal)}</b></div>}
+                {!demo && !hidden && feed.data && <GroupActions key={group.id} room={group.id} user={account.userId} goal={goal} data={feed.data} reload={feed.retry}/>}
+                {goal > 0 && (demo || hidden || !feed.data) && <div>Fund goal <b>{display(goal)}</b></div>}
                 {group.inviteCode && <div>Invite code {hidden ? "••••••" :
                   <input aria-label="Invite code" readOnly value={group.inviteCode} onFocus={e => e.target.select()} />}</div>}
+                {!demo && feed.data && <>
+                  <div className="roomMembers">{feed.data.members.map(m=><span key={m.id}><i>{m.name[0]}</i>{m.name}{m.role==="member"?"":" · "+m.role}</span>)}</div>
+                  {!hidden && <RoomTools roomName={group.name} role={feed.data.members.find(m=>m.id===account.userId)?.role} room={group.id} reload={feed.retry} code={group.inviteCode ?? undefined} hasExpenses={!!group.expenses.length} members={feed.data.members}/>}
+                </>}
                 {cebu && <div className="roomMembers">
                   {["Jules (you)", "Mika", "Bea", "Kai"].map(person => <span key={person}><i>{person[0]}</i>{person}</span>)}
                 </div>}
@@ -953,16 +1024,32 @@ export default function Dashboard() {
             </div>
           )}
 
-          {roomTab === "repayments" && (
-            <RepaymentsPanel
-              expenses={group.expenses}
+          {roomTab==="chat" && !demo && feed.data &&
+            <RoomChat applyReactions={feed.applyReactions} key={"chat-"+group.id} room={group.id} data={feed.data} hidden={hidden} repay={card=>{setSelectedBill(card.id);setRoomTab("repayments");void refreshDashboard(group.id);}} reload={feed.retry}/>}
+          {roomTab==="chat" && !hidden && !demo && feed.data && <GroupActions key={group.id} chat room={group.id} user={account.userId} goal={goal} data={feed.data} reload={feed.retry}/>}
+          {roomTab !== "expenses" && hidden && <p>Show amounts to use financial tools.</p>}
+          {!hidden && roomTab === "chat" && (
+            <GroupAiChatPanel
               roomId={group.id}
               demo={demo}
-              onRepaymentUpdated={async () => { await refreshDashboard(group.id); }}
+              onConfirmExpense={handleConfirmExpense}
+              onSwitchToManualExpense={() => setScanModal({ open: true, mode: "manual", roomId: group.id, roomName: group.name })}
             />
           )}
 
-          {roomTab === "summary" && (
+          {!hidden && roomTab === "repayments" && (
+            <>
+            {!demo&&account.userId&&feed.data&&<PaymentDetails key={group.id} room={group.id} user={account.userId} members={feed.data.members}/>}
+            {feed.data && <Settlement data={feed.data}/>}
+            <RepaymentsPanel key={"repay-"+group.id} initialExpenseId={selectedBill}
+              expenses={group.expenses}
+              roomId={group.id}
+              demo={demo}
+              onRepaymentUpdated={async () => { feed.retry(); await refreshDashboard(group.id); }}
+            /></>
+          )}
+
+          {!hidden && roomTab === "summary" && (
             <GroupSummaryPanel
               roomId={group.id}
               roomName={group.name}
@@ -1067,8 +1154,10 @@ export default function Dashboard() {
     />
     {(scanModal.roomId || group) && (
       <ReceiptScanModal
+        members={feed.data?.members}
         isOpen={scanModal.open}
         initialMode={scanModal.mode}
+        correction={scanModal.correction}
         roomId={scanModal.roomId || group!.id}
         roomName={scanModal.roomName || group!.name}
         demo={demo}

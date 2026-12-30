@@ -16,6 +16,8 @@ backend/dist/
 backend/build/
 
 # Environment variables
+*.env
+*.env.*
 .env
 .env.*
 !.env.example

@@ -1,6 +1,12 @@
 import { Response, Router } from "express";
 import { supabaseAdmin } from "../lib/supabase";
-import { AuthenticatedRequest, requireAuth, sendApiError } from "../middleware/auth";
+import {
+  AuthenticatedRequest,
+  requireAuth,
+  sendApiError,
+  verifyRoomAccess,
+} from "../middleware/auth";
+import { normalizePaymentInstructions } from "../services/paymongoService";
 
 const router = Router();
 const VALID_BIOMES = new Set(["beach", "camp", "foodtrip", "class"]);
@@ -169,6 +175,65 @@ router.post("/join", requireAuth, async (req: AuthenticatedRequest, res: Respons
   } catch {
     sendApiError(res, 500, "JOIN_FAILED", "An unexpected error occurred while joining the group.");
   }
+});
+
+/**
+ * PATCH /api/rooms/:roomId/payment-instructions
+ * Allows a group Owner or Treasurer to configure recipient payment instructions (GCash, Bank, Cash).
+ */
+router.patch("/:roomId/payment-instructions", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  res.set("Cache-Control", "private, no-store");
+  const user = req.authUser;
+  if (!user) {
+    sendApiError(res, 401, "UNAUTHORIZED", "Authentication required.");
+    return;
+  }
+
+  const roomId = typeof req.params.roomId === "string" ? req.params.roomId.trim() : "";
+  if (!roomId) {
+    sendApiError(res, 400, "MISSING_ROOM_ID", "Valid roomId is required.");
+    return;
+  }
+
+  const access = await verifyRoomAccess(user.id, roomId);
+  if (!access.allowed) {
+    sendApiError(res, 403, "FORBIDDEN_ROOM_ACCESS", "You do not have access to this group.");
+    return;
+  }
+  if (access.role !== "owner" && access.role !== "treasurer") {
+    sendApiError(
+      res,
+      403,
+      "FORBIDDEN_TREASURER_ONLY",
+      "Only a group Treasurer or Owner can edit payment instructions."
+    );
+    return;
+  }
+
+  const db = supabaseAdmin;
+  if (!db) {
+    sendApiError(res, 503, "DB_UNAVAILABLE", "Database is not configured.");
+    return;
+  }
+
+  const instructions = normalizePaymentInstructions(req.body?.instructions ?? req.body);
+  const { data, error } = await db
+    .from("rooms")
+    .update({ payment_instructions: instructions, updated_at: new Date().toISOString() })
+    .eq("id", roomId)
+    .select("id, payment_instructions")
+    .maybeSingle();
+
+  if (error || !data) {
+    sendApiError(res, 500, "INSTRUCTIONS_UPDATE_FAILED", "Could not save payment instructions.");
+    return;
+  }
+
+  res.json({
+    success: true,
+    roomId: data.id,
+    instructions: normalizePaymentInstructions(data.payment_instructions),
+  });
 });
 
 export default router;

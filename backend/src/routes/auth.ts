@@ -9,6 +9,8 @@ import {
   UserRecord,
   userRepository,
   validateAvatarUrl,
+  validateGcashNumber,
+  validateGcashQrUrl,
 } from "../repositories/userRepository";
 import { EmailDeliveryError } from "../services/emailService";
 import {
@@ -64,6 +66,12 @@ function toSafeUser(user: UserRecord) {
     avatarColor: user.avatarColor,
     avatarUrl: user.avatarUrl ?? null,
     privacySettings: normalizePrivacySettings(user.privacySettings),
+    gcashQr: {
+      qrUrl: user.gcashQrUrl ?? null,
+      accountName: user.gcashAccountName ?? null,
+      number: user.gcashNumber ?? null,
+      updatedAt: user.gcashQrUpdatedAt ?? null,
+    },
     hasPassword: Boolean(user.passwordHash),
     provider: user.provider,
     createdAt: user.createdAt,
@@ -374,7 +382,15 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       return;
     }
 
-    const { name, avatarColor, avatarUrl, privacySettings } = req.body ?? {};
+    const {
+      name,
+      avatarColor,
+      avatarUrl,
+      privacySettings,
+      gcashQrUrl,
+      gcashAccountName,
+      gcashNumber,
+    } = req.body ?? {};
     const cleanName = typeof name === "string" ? name.trim().slice(0, 40) : undefined;
     const cleanColor = typeof avatarColor === "string" ? avatarColor.trim() : undefined;
 
@@ -396,6 +412,33 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       }
       validatedAvatar = check.value;
     }
+
+    let validatedGcashQr: string | null | undefined = undefined;
+    if (gcashQrUrl !== undefined) {
+      const check = validateGcashQrUrl(gcashQrUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      validatedGcashQr = check.value;
+    }
+
+    let validatedGcashNumber: string | null | undefined = undefined;
+    if (gcashNumber !== undefined) {
+      const check = validateGcashNumber(gcashNumber);
+      if (!check.valid) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      validatedGcashNumber = check.value;
+    }
+
+    const validatedGcashAccName =
+      gcashAccountName === null
+        ? null
+        : typeof gcashAccountName === "string"
+          ? gcashAccountName.trim().slice(0, 80) || null
+          : undefined;
 
     let validatedPrivacy: Partial<PrivacySettings> | undefined = undefined;
     if (privacySettings !== undefined) {
@@ -427,6 +470,9 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       ...(cleanColor !== undefined ? { avatarColor: cleanColor } : {}),
       ...(validatedAvatar !== undefined ? { avatarUrl: validatedAvatar } : {}),
       ...(validatedPrivacy !== undefined ? { privacySettings: validatedPrivacy } : {}),
+      ...(validatedGcashQr !== undefined ? { gcashQrUrl: validatedGcashQr } : {}),
+      ...(validatedGcashAccName !== undefined ? { gcashAccountName: validatedGcashAccName } : {}),
+      ...(validatedGcashNumber !== undefined ? { gcashNumber: validatedGcashNumber } : {}),
     });
 
     if (!updated) {

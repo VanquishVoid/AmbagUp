@@ -10,6 +10,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  QrCode,
   ReceiptText,
   Shield,
   Trash2,
@@ -35,6 +36,13 @@ export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   showActivityStats: true,
 };
 
+export interface GcashQrData {
+  qrUrl: string | null;
+  accountName: string | null;
+  number: string | null;
+  updatedAt?: string | null;
+}
+
 export interface ProfileData {
   id: string;
   name: string;
@@ -42,6 +50,7 @@ export interface ProfileData {
   avatarColor?: string;
   avatarUrl?: string | null;
   privacySettings?: PrivacySettings;
+  gcashQr?: GcashQrData;
   hasPassword?: boolean;
   provider: string;
   createdAt?: string;
@@ -53,6 +62,7 @@ interface ProfileSettingsModalProps {
   profile: ProfileData;
   groupsCount: number;
   expensesCount: number;
+  initialSection?: "profile" | "gcash" | "privacy";
   demo?: boolean;
   onSaved: (updated: ProfileData, newToken?: string) => void;
   onSignOut: () => void;
@@ -113,28 +123,80 @@ async function processAvatarFile(file: File): Promise<string> {
   }
 }
 
+/**
+ * Preserves full aspect ratio (no cropping!) so QR finder patterns stay 100% scannable,
+ * scaling down only if larger than 800px.
+ */
+async function processGcashQrFile(file: File): Promise<string> {
+  if (!ACCEPTED_TYPES.includes(file.type.toLowerCase())) {
+    throw new Error("Please upload a JPG, PNG, or WebP QR code image.");
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error("QR image must be 5 MB or smaller.");
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not read that QR image. Try another file."));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 800;
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    const scale = Math.min(1, maxDim / Math.max(nw, nh, 1));
+    const w = Math.max(1, Math.round(nw * scale));
+    const h = Math.max(1, Math.round(nh * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Image processing is unavailable in this browser.");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const png = canvas.toDataURL("image/png");
+    if (png.length < 750_000) return png;
+    const webp = canvas.toDataURL("image/webp", 0.9);
+    if (webp.startsWith("data:image/webp") && webp.length < 750_000) return webp;
+    return canvas.toDataURL("image/jpeg", 0.9);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export default function ProfileSettingsModal({
   open,
   onClose,
   profile,
   groupsCount,
   expensesCount,
+  initialSection = "profile",
   demo = false,
   onSaved,
   onSignOut,
 }: ProfileSettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const qrInputRef = useRef<HTMLInputElement>(null);
 
   const initialPrivacy = useMemo(
     () => normalizePrivacy(profile.privacySettings),
     [profile.privacySettings]
   );
 
-  const [section, setSection] = useState<"profile" | "privacy">("profile");
+  const [section, setSection] = useState<"profile" | "gcash" | "privacy">("profile");
   const [name, setName] = useState(profile.name || "");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(profile.avatarUrl ?? null);
   const [privacy, setPrivacy] = useState<PrivacySettings>(initialPrivacy);
+  const [gcashQrUrl, setGcashQrUrl] = useState<string | null>(profile.gcashQr?.qrUrl ?? null);
+  const [gcashAccountName, setGcashAccountName] = useState(profile.gcashQr?.accountName ?? "");
+  const [gcashNumber, setGcashNumber] = useState(profile.gcashQr?.number ?? "");
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -159,7 +221,10 @@ export default function ProfileSettingsModal({
       setName(profile.name || "");
       setAvatarUrl(profile.avatarUrl ?? null);
       setPrivacy(normalizePrivacy(profile.privacySettings));
-      setSection("profile");
+      setGcashQrUrl(profile.gcashQr?.qrUrl ?? null);
+      setGcashAccountName(profile.gcashQr?.accountName ?? "");
+      setGcashNumber(profile.gcashQr?.number ?? "");
+      setSection(initialSection || "profile");
       setError("");
       setSuccessMsg("");
       setConfirmDiscard(false);
@@ -174,7 +239,7 @@ export default function ProfileSettingsModal({
     } else if (el.open) {
       el.close();
     }
-  }, [open, profile]);
+  }, [open, profile, initialSection]);
 
   const isNameDirty = name.trim() !== (profile.name || "").trim();
   const isAvatarDirty = (avatarUrl ?? null) !== (profile.avatarUrl ?? null);
@@ -183,8 +248,14 @@ export default function ProfileSettingsModal({
     privacy.hideEmail !== initialPrivacy.hideEmail ||
     privacy.showAvatar !== initialPrivacy.showAvatar ||
     privacy.showActivityStats !== initialPrivacy.showActivityStats;
+  const isGcashQrDirty = (gcashQrUrl ?? null) !== (profile.gcashQr?.qrUrl ?? null);
+  const isGcashAccDirty =
+    gcashAccountName.trim() !== (profile.gcashQr?.accountName ?? "").trim();
+  const isGcashNumDirty =
+    gcashNumber.trim() !== (profile.gcashQr?.number ?? "").trim();
+  const isGcashDirty = isGcashQrDirty || isGcashAccDirty || isGcashNumDirty;
 
-  const isDirty = isNameDirty || isAvatarDirty || isPrivacyDirty;
+  const isDirty = isNameDirty || isAvatarDirty || isPrivacyDirty || isGcashDirty;
 
   const isRealEmail = Boolean(
     profile.email && !profile.email.endsWith("@oauth.ambagup.invalid")
@@ -239,6 +310,21 @@ export default function ProfileSettingsModal({
     setConfirmDiscard(false);
   }
 
+  async function handleGcashQrSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setError("");
+    setSuccessMsg("");
+    try {
+      const processed = await processGcashQrFile(file);
+      setGcashQrUrl(processed);
+      setConfirmDiscard(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load selected QR image.");
+    }
+  }
+
   async function handleSave() {
     if (saving || !isDirty) return;
     const cleanName = name.trim().slice(0, 40);
@@ -258,6 +344,12 @@ export default function ProfileSettingsModal({
         name: cleanName,
         avatarUrl,
         privacySettings: privacy,
+        gcashQr: {
+          qrUrl: gcashQrUrl,
+          accountName: gcashAccountName.trim() || null,
+          number: gcashNumber.trim() || null,
+          updatedAt: gcashQrUrl ? new Date().toISOString() : null,
+        },
       });
       setSuccessMsg("Changes saved (demo mode).");
       return;
@@ -275,6 +367,9 @@ export default function ProfileSettingsModal({
       if (isNameDirty) payload.name = cleanName;
       if (isAvatarDirty) payload.avatarUrl = avatarUrl;
       if (isPrivacyDirty) payload.privacySettings = privacy;
+      if (isGcashQrDirty) payload.gcashQrUrl = gcashQrUrl;
+      if (isGcashAccDirty) payload.gcashAccountName = gcashAccountName.trim() || null;
+      if (isGcashNumDirty) payload.gcashNumber = gcashNumber.trim() || null;
 
       const res = await fetch("/api/auth/me", {
         method: "PATCH",
@@ -297,6 +392,12 @@ export default function ProfileSettingsModal({
         avatarColor: data.user.avatarColor,
         avatarUrl: data.user.avatarUrl ?? null,
         privacySettings: normalizePrivacy(data.user.privacySettings),
+        gcashQr: data.user.gcashQr ?? {
+          qrUrl: gcashQrUrl,
+          accountName: gcashAccountName.trim() || null,
+          number: gcashNumber.trim() || null,
+          updatedAt: null,
+        },
         hasPassword: Boolean(data.user.hasPassword),
         provider: data.user.provider,
         createdAt: data.user.createdAt,
@@ -305,7 +406,10 @@ export default function ProfileSettingsModal({
       setName(updated.name);
       setAvatarUrl(updated.avatarUrl ?? null);
       setPrivacy(normalizePrivacy(updated.privacySettings));
-      setSuccessMsg("Profile and privacy settings saved.");
+      setGcashQrUrl(updated.gcashQr?.qrUrl ?? null);
+      setGcashAccountName(updated.gcashQr?.accountName ?? "");
+      setGcashNumber(updated.gcashQr?.number ?? "");
+      setSuccessMsg("Profile, GCash QR, and privacy settings saved.");
     } catch {
       setError("Network error while saving changes. Please try again.");
     } finally {
@@ -514,7 +618,16 @@ export default function ProfileSettingsModal({
               className="ps-tab"
               onClick={() => setSection("profile")}
             >
-              <User /> Edit Profile
+              <User /> Profile
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === "gcash"}
+              className="ps-tab"
+              onClick={() => setSection("gcash")}
+            >
+              <QrCode /> GCash QR
             </button>
             <button
               type="button"
@@ -523,7 +636,7 @@ export default function ProfileSettingsModal({
               className="ps-tab"
               onClick={() => setSection("privacy")}
             >
-              <Shield /> Privacy Settings
+              <Shield /> Privacy
             </button>
           </div>
 
@@ -590,6 +703,108 @@ export default function ProfileSettingsModal({
                     value={name}
                     onChange={(e) => {
                       setName(e.target.value);
+                      setError("");
+                      setSuccessMsg("");
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* GCASH QR REGISTRATION SECTION */}
+          {section === "gcash" && (
+            <div className="ps-section" role="tabpanel" aria-label="Personal GCash QR">
+              <div className="ps-card">
+                <div className="ps-card-head">
+                  <span className="ps-card-title">
+                    <QrCode /> Your personal GCash QR
+                  </span>
+                </div>
+                <p className="ps-card-desc">
+                  Upload your GCash QR code so groupmates can scan and pay you directly whenever you cover a shared expense. Only you can verify incoming payments sent to you.
+                </p>
+                <div className="ps-qr-preview">
+                  {gcashQrUrl ? (
+                    <img src={gcashQrUrl} alt="Your registered GCash QR code" />
+                  ) : (
+                    <div className="ps-qr-empty">
+                      <QrCode size={32} />
+                      <span>No QR uploaded</span>
+                    </div>
+                  )}
+                  <input
+                    ref={qrInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    hidden
+                    onChange={handleGcashQrSelect}
+                  />
+                  <div className="ps-photo-row">
+                    <button
+                      type="button"
+                      className="ps-btn-secondary"
+                      onClick={() => qrInputRef.current?.click()}
+                    >
+                      <Upload />
+                      {gcashQrUrl ? "Replace QR image" : "Upload GCash QR"}
+                    </button>
+                    {gcashQrUrl && (
+                      <button
+                        type="button"
+                        className="ps-btn-danger-ghost"
+                        onClick={() => {
+                          setGcashQrUrl(null);
+                          setError("");
+                          setSuccessMsg("");
+                        }}
+                      >
+                        <Trash2 /> Remove QR
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {isGcashQrDirty && (
+                  <p className="ps-preview-note">
+                    {gcashQrUrl
+                      ? "GCash QR preview ready — click Save Changes below to register it."
+                      : "GCash QR removed in preview — click Save Changes to confirm."}
+                  </p>
+                )}
+              </div>
+
+              <div className="ps-card">
+                <div className="ps-field">
+                  <label className="ps-field-label" htmlFor="ps-gcash-name">
+                    <span>GCash account name</span>
+                  </label>
+                  <input
+                    id="ps-gcash-name"
+                    type="text"
+                    className="ps-input"
+                    maxLength={80}
+                    placeholder="e.g. Juan Dela Cruz"
+                    value={gcashAccountName}
+                    onChange={(e) => {
+                      setGcashAccountName(e.target.value);
+                      setError("");
+                      setSuccessMsg("");
+                    }}
+                  />
+                </div>
+                <div className="ps-field">
+                  <label className="ps-field-label" htmlFor="ps-gcash-num">
+                    <span>GCash mobile number</span>
+                  </label>
+                  <input
+                    id="ps-gcash-num"
+                    type="tel"
+                    className="ps-input"
+                    maxLength={20}
+                    placeholder="e.g. 0917 123 4567"
+                    value={gcashNumber}
+                    onChange={(e) => {
+                      setGcashNumber(e.target.value);
                       setError("");
                       setSuccessMsg("");
                     }}

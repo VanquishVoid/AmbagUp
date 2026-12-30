@@ -13,6 +13,17 @@
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
+.dash .ps-dialog strong {
+  font-family: DM, sans-serif;
+  font-size: inherit;
+  font-weight: 800;
+  line-height: 1.35;
+  text-transform: none;
+  letter-spacing: -0.015em;
+  display: inline;
+  margin-top: 0;
+}
+
 .dash .ps-dialog::backdrop {
   background: rgba(16, 17, 14, 0.56);
   backdrop-filter: blur(5px);
@@ -234,11 +245,47 @@
 /* Section Switcher Tabs */
 .dash .ps-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 4px;
   border-radius: 14px;
   background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.dash .ps-qr-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--ink) 2%, transparent);
+}
+
+.dash .ps-qr-preview img {
+  width: 196px;
+  height: 196px;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 8px;
+  border: 1px solid var(--line);
+}
+
+.dash .ps-qr-empty {
+  width: 140px;
+  height: 140px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .dash .ps-tab {

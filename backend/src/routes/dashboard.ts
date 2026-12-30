@@ -33,9 +33,28 @@ export function balance(user: string, expenses: Expense[], payments: Payment[]) 
     net -= shares.find(([id]) => id === user)?.[1] ?? 0;
   }
   for (const payment of payments) {
-    if (["pending", "rejected"].includes(payment.status)) continue;
+    if (
+      [
+        "pending",
+        "pending_verification",
+        "processing",
+        "failed",
+        "expired",
+        "cancelled",
+        "rejected",
+        "refunded",
+      ].includes(payment.status)
+    ) {
+      continue;
+    }
     const expense = payment.expense_id && byId.get(payment.expense_id);
-    if (!expense || payment.status !== "verified" || payment.user_id === expense.paid_by) return null;
+    if (
+      !expense ||
+      (payment.status !== "verified" && payment.status !== "paid") ||
+      payment.user_id === expense.paid_by
+    ) {
+      return null;
+    }
     const amount = cents(payment.amount);
     const remaining = outstanding.get(expense.id);
     const due = remaining?.get(payment.user_id);

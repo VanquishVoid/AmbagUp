@@ -40,6 +40,63 @@ export function normalizePrivacySettings(
 }
 
 const MAX_AVATAR_DATA_URI_CHARS = 350_000;
+const MAX_GCASH_QR_DATA_URI_CHARS = 900_000;
+
+export interface GcashQrProfile {
+  qrUrl: string | null;
+  accountName: string | null;
+  number: string | null;
+  updatedAt: string | null;
+}
+
+export function validateGcashQrUrl(
+  value: unknown
+): { valid: true; value: string | null } | { valid: false; error: string } {
+  if (value === null || value === "") {
+    return { valid: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { valid: false, error: "Invalid GCash QR image format." };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return { valid: true, value: null };
+
+  if (trimmed.startsWith("data:")) {
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+      return { valid: false, error: "GCash QR must be a valid JPG, PNG, or WebP image." };
+    }
+    if (trimmed.length > MAX_GCASH_QR_DATA_URI_CHARS) {
+      return { valid: false, error: "GCash QR image is too large. Please upload a smaller image." };
+    }
+    return { valid: true, value: trimmed };
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || trimmed.length > 2048) {
+      return { valid: false, error: "GCash QR URL must use HTTPS." };
+    }
+    return { valid: true, value: trimmed };
+  } catch {
+    return { valid: false, error: "Invalid GCash QR URL." };
+  }
+}
+
+export function validateGcashNumber(
+  value: unknown
+): { valid: true; value: string | null } | { valid: false; error: string } {
+  if (value === null || value === "") return { valid: true, value: null };
+  if (typeof value !== "string") return { valid: false, error: "Invalid GCash mobile number." };
+  const cleaned = value.replace(/[\s\-()]/g, "").trim();
+  if (!cleaned) return { valid: true, value: null };
+  if (/^09\d{9}$/.test(cleaned)) return { valid: true, value: cleaned };
+  if (/^\+639\d{9}$/.test(cleaned)) return { valid: true, value: "0" + cleaned.slice(3) };
+  if (/^639\d{9}$/.test(cleaned)) return { valid: true, value: "0" + cleaned.slice(2) };
+  return {
+    valid: false,
+    error: "Enter a valid Philippine GCash mobile number (e.g. 09171234567).",
+  };
+}
 
 export function validateAvatarUrl(
   value: unknown
@@ -81,6 +138,10 @@ export interface UserRecord {
   avatarColor: string;
   avatarUrl?: string | null;
   privacySettings?: PrivacySettings;
+  gcashQrUrl?: string | null;
+  gcashAccountName?: string | null;
+  gcashNumber?: string | null;
+  gcashQrUpdatedAt?: string | null;
   provider: AuthProvider;
   passwordHash: string | null; // null for OAuth-only users
   createdAt: string;
@@ -99,13 +160,17 @@ interface DbUserRow {
   avatar_color: string;
   avatar_url?: string | null;
   privacy_settings?: Partial<PrivacySettings> | null;
+  gcash_qr_url?: string | null;
+  gcash_account_name?: string | null;
+  gcash_number?: string | null;
+  gcash_qr_updated_at?: string | null;
   provider: AuthProvider;
   password_hash: string | null;
   created_at: string;
 }
 
 const USER_SELECT =
-  "id, email, name, avatar_color, avatar_url, privacy_settings, provider, password_hash, created_at";
+  "id, email, name, avatar_color, avatar_url, privacy_settings, gcash_qr_url, gcash_account_name, gcash_number, gcash_qr_updated_at, provider, password_hash, created_at";
 
 function mapRowToUser(row: DbUserRow): UserRecord {
   return {
@@ -115,6 +180,10 @@ function mapRowToUser(row: DbUserRow): UserRecord {
     avatarColor: row.avatar_color,
     avatarUrl: row.avatar_url ?? null,
     privacySettings: normalizePrivacySettings(row.privacy_settings),
+    gcashQrUrl: row.gcash_qr_url ?? null,
+    gcashAccountName: row.gcash_account_name ?? null,
+    gcashNumber: row.gcash_number ?? null,
+    gcashQrUpdatedAt: row.gcash_qr_updated_at ?? null,
     provider: row.provider,
     passwordHash: row.password_hash,
     createdAt: row.created_at,
@@ -227,6 +296,9 @@ export const userRepository = {
       avatarColor?: string;
       avatarUrl?: string | null;
       privacySettings?: Partial<PrivacySettings>;
+      gcashQrUrl?: string | null;
+      gcashAccountName?: string | null;
+      gcashNumber?: string | null;
     }
   ): Promise<UserRecord | null> {
     const existingUser = await this.findById(id);
@@ -247,6 +319,21 @@ export const userRepository = {
         updates.privacySettings,
         normalizePrivacySettings(existingUser.privacySettings)
       );
+    }
+    const nowIso = new Date().toISOString();
+    if (updates.gcashQrUrl !== undefined) {
+      patch.gcash_qr_url = updates.gcashQrUrl;
+      patch.gcash_qr_updated_at = updates.gcashQrUrl ? nowIso : null;
+    }
+    if (updates.gcashAccountName !== undefined) {
+      const cleanAcc =
+        typeof updates.gcashAccountName === "string" && updates.gcashAccountName.trim()
+          ? updates.gcashAccountName.trim().slice(0, 80)
+          : null;
+      patch.gcash_account_name = cleanAcc;
+    }
+    if (updates.gcashNumber !== undefined) {
+      patch.gcash_number = updates.gcashNumber;
     }
     if (Object.keys(patch).length === 0) {
       return existingUser;
@@ -273,6 +360,16 @@ export const userRepository = {
     if (updates.avatarUrl !== undefined) existing.avatarUrl = updates.avatarUrl;
     if (patch.privacy_settings) {
       existing.privacySettings = patch.privacy_settings as PrivacySettings;
+    }
+    if (updates.gcashQrUrl !== undefined) {
+      existing.gcashQrUrl = updates.gcashQrUrl;
+      existing.gcashQrUpdatedAt = updates.gcashQrUrl ? nowIso : null;
+    }
+    if (updates.gcashAccountName !== undefined) {
+      existing.gcashAccountName = (patch.gcash_account_name as string | null) ?? null;
+    }
+    if (updates.gcashNumber !== undefined) {
+      existing.gcashNumber = updates.gcashNumber;
     }
     return { ...existing };
   },

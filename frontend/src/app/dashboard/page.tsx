@@ -78,6 +78,8 @@ export default function Dashboard() {
   const [expenseBusy, setExpenseBusy] = useState(false);
   const [expenseActionError, setExpenseActionError] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
+  const [profileInitialSection, setProfileInitialSection] = useState<"profile" | "gcash" | "privacy">("profile");
+  const [paymentReturn, setPaymentReturn] = useState<{ paymentId: string; roomId: string; hint: string | null } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const createDialog = useRef<HTMLDialogElement>(null);
 
@@ -105,7 +107,8 @@ export default function Dashboard() {
     createDialog.current?.showModal();
   }
 
-  function openProfileDialog() {
+  function openProfileDialog(section: "profile" | "gcash" | "privacy" = "profile") {
+    setProfileInitialSection(section);
     setProfileOpen(true);
   }
 
@@ -442,6 +445,19 @@ export default function Dashboard() {
         }
       }
       setAccount(dashData);
+      const qp = new URLSearchParams(location.search);
+      const retPayId = qp.get("payment_id");
+      const retRoomId = qp.get("room_id");
+      if (retPayId && retRoomId) {
+        const targetGroup = dashData.groups.find(g => g.id === retRoomId);
+        if (targetGroup) {
+          setGroup(targetGroup);
+          setRoomTab("repayments");
+          setPaymentReturn({ paymentId: retPayId, roomId: retRoomId, hint: qp.get("gateway_return") });
+          setTimeout(() => dialog.current?.showModal(), 50);
+        }
+        history.replaceState(null, "", "/dashboard");
+      }
     }).catch(() => {
       if (!controller.signal.aborted) setError("We couldn’t load your groups.");
     });
@@ -647,7 +663,7 @@ export default function Dashboard() {
         className="initial"
         aria-label="Open profile settings"
         title="Profile & settings"
-        onClick={openProfileDialog}
+        onClick={() => openProfileDialog("profile")}
       >
         {profile?.avatarUrl ? (
           <img src={profile.avatarUrl} alt={name} className="initial-img" />
@@ -817,7 +833,13 @@ export default function Dashboard() {
           {roomTab === "repayments" && (
             <RepaymentsPanel
               roomId={group.id}
+              roomName={group.name}
+              amountDue={group.balance}
+              expenses={group.expenses}
+              returnPaymentId={paymentReturn?.roomId === group.id ? paymentReturn.paymentId : null}
+              returnStatusHint={paymentReturn?.roomId === group.id ? paymentReturn.hint : null}
               demo={demo}
+              onOpenProfileQr={() => openProfileDialog("gcash")}
               onRepaymentUpdated={async () => { await refreshDashboard(group.id); }}
             />
           )}
@@ -915,6 +937,7 @@ export default function Dashboard() {
       profile={resolvedProfile}
       groupsCount={groups.length}
       expensesCount={activity.length}
+      initialSection={profileInitialSection}
       demo={demo}
       onSaved={handleProfileSaved}
       onSignOut={() => {

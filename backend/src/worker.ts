@@ -10,6 +10,20 @@ import {
   validateParsedChatResponse,
   validatePaymentProofResponse,
 } from "./services/geminiGroupAiService";
+import {
+  createPayMongoCheckoutSession,
+  fetchPayMongoCheckoutSession,
+  getAvailablePaymentMethods,
+  getPayMongoConfig,
+  isDigitalMethod,
+  isPendingVerificationStatus,
+  normalizePaymentInstructions,
+  parsePayMongoWebhookEvent,
+  PayMongoError,
+  toStatusLabel,
+  validateProofAttachment,
+  verifyPayMongoWebhookSignature,
+} from "./services/paymongoService";
 
 interface WorkerEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -28,6 +42,11 @@ interface WorkerEnv {
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   PASSWORD_RESET_TTL_MINUTES?: string;
+  PAYMONGO_SECRET_KEY?: string;
+  PAYMONGO_PUBLIC_KEY?: string;
+  PAYMONGO_WEBHOOK_SECRET?: string;
+  PAYMONGO_BASE_URL?: string;
+  PAYMONGO_ENABLED_METHODS?: string;
 }
 
 interface SessionPayload {
@@ -125,9 +144,26 @@ interface DbUserRow {
   avatar_color: string;
   avatar_url?: string | null;
   privacy_settings?: Partial<PrivacySettings> | null;
+  gcash_qr_url?: string | null;
+  gcash_account_name?: string | null;
+  gcash_number?: string | null;
+  gcash_qr_updated_at?: string | null;
   provider: "local" | "google" | "discord";
   password_hash: string | null;
   created_at: string;
+}
+
+function validateGcashNumberWorker(
+  value: unknown
+): { valid: true; value: string | null } | { valid: false; error: string } {
+  if (value === null || value === "") return { valid: true, value: null };
+  if (typeof value !== "string") return { valid: false, error: "Invalid GCash mobile number." };
+  const cleaned = value.replace(/[\s\-()]/g, "").trim();
+  if (!cleaned) return { valid: true, value: null };
+  if (/^09\d{9}$/.test(cleaned)) return { valid: true, value: cleaned };
+  if (/^\+639\d{9}$/.test(cleaned)) return { valid: true, value: "0" + cleaned.slice(3) };
+  if (/^639\d{9}$/.test(cleaned)) return { valid: true, value: "0" + cleaned.slice(2) };
+  return { valid: false, error: "Enter a valid Philippine GCash mobile number (e.g. 09171234567)." };
 }
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -340,6 +376,12 @@ function toSafeUser(row: DbUserRow) {
     avatarColor: row.avatar_color,
     avatarUrl: row.avatar_url ?? null,
     privacySettings: normalizePrivacySettings(row.privacy_settings),
+    gcashQr: {
+      qrUrl: row.gcash_qr_url ?? null,
+      accountName: row.gcash_account_name ?? null,
+      number: row.gcash_number ?? null,
+      updatedAt: row.gcash_qr_updated_at ?? null,
+    },
     hasPassword: Boolean(row.password_hash),
     provider: row.provider,
     createdAt: row.created_at,
@@ -347,12 +389,12 @@ function toSafeUser(row: DbUserRow) {
 }
 
 async function findUserById(cfg: { url: string; secret: string }, id: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,gcash_qr_url,gcash_account_name,gcash_number,gcash_qr_updated_at,provider,password_hash,created_at&id=eq.${encodeURIComponent(id)}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
 async function findUserByEmail(cfg: { url: string; secret: string }, email: string): Promise<DbUserRow | null> {
-  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
+  const r = await sbRest<DbUserRow[]>(cfg, `users?select=id,email,name,avatar_color,avatar_url,privacy_settings,gcash_qr_url,gcash_account_name,gcash_number,gcash_qr_updated_at,provider,password_hash,created_at&email=eq.${encodeURIComponent(email.toLowerCase())}&limit=1`);
   return r.ok && r.data?.[0] ? r.data[0] : null;
 }
 
@@ -411,9 +453,22 @@ function computeBalance(
     net -= shares.find(([id]) => id === user)?.[1] ?? 0;
   }
   for (const p of payments) {
-    if (["pending", "rejected"].includes(p.status)) continue;
+    if (
+      [
+        "pending",
+        "pending_verification",
+        "processing",
+        "failed",
+        "expired",
+        "cancelled",
+        "rejected",
+        "refunded",
+      ].includes(p.status)
+    ) {
+      continue;
+    }
     const e = p.expense_id && byId.get(p.expense_id);
-    if (!e || p.status !== "verified" || p.user_id === e.paid_by) return null;
+    if (!e || (p.status !== "verified" && p.status !== "paid") || p.user_id === e.paid_by) return null;
     const amt = cents(Number(p.amount));
     const rem = outstanding.get(e.id);
     const due = rem?.get(p.user_id);
@@ -884,6 +939,23 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
       if (!check.valid) return json({ error: check.error }, 400);
       patch.avatar_url = check.value;
     }
+    if (body.gcashQrUrl !== undefined) {
+      const check = validateProofAttachment(body.gcashQrUrl);
+      if (!check.valid) return json({ error: check.error }, 400);
+      patch.gcash_qr_url = check.value;
+      patch.gcash_qr_updated_at = check.value ? new Date().toISOString() : null;
+    }
+    if (body.gcashAccountName !== undefined) {
+      patch.gcash_account_name =
+        typeof body.gcashAccountName === "string" && body.gcashAccountName.trim()
+          ? body.gcashAccountName.trim().slice(0, 80)
+          : null;
+    }
+    if (body.gcashNumber !== undefined) {
+      const check = validateGcashNumberWorker(body.gcashNumber);
+      if (!check.valid) return json({ error: check.error }, 400);
+      patch.gcash_number = check.value;
+    }
     if (body.privacySettings !== undefined) {
       if (!body.privacySettings || typeof body.privacySettings !== "object" || Array.isArray(body.privacySettings)) {
         return json({ error: "Invalid privacy settings payload." }, 400);
@@ -898,7 +970,7 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (Object.keys(patch).length > 0) {
       const upd = await sbRest<DbUserRow[]>(
         cfg,
-        `users?id=eq.${encodeURIComponent(user.id)}&select=id,email,name,avatar_color,avatar_url,privacy_settings,provider,password_hash,created_at`,
+        `users?id=eq.${encodeURIComponent(user.id)}&select=id,email,name,avatar_color,avatar_url,privacy_settings,gcash_qr_url,gcash_account_name,gcash_number,gcash_qr_updated_at,provider,password_hash,created_at`,
         { method: "PATCH", prefer: "return=representation", body: patch }
       );
       if (!upd.ok || !upd.data?.[0]) return json({ error: "Could not update profile." }, 500);
@@ -1456,7 +1528,460 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     return json({ success: true, deletedId: msgId });
   }
 
-  // Payments & Treasurer Approval routes
+  // PATCH /api/rooms/:roomId/payment-instructions
+  const instrMatch = path.match(/^\/api\/rooms\/([^/]+)\/payment-instructions$/);
+  if (method === "PATCH" && instrMatch) {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const roomId = decodeURIComponent(instrMatch[1]);
+    const access = await getRoomAccess(cfg, user.id, roomId);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    if (access.role !== "owner" && access.role !== "treasurer") {
+      return apiError(403, "FORBIDDEN_TREASURER_ONLY", "Only a group Treasurer or Owner can edit payment instructions.");
+    }
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const instructions = normalizePaymentInstructions(body.instructions ?? body);
+    const upd = await sbRest<Array<{ id: string; payment_instructions?: unknown }>>(
+      cfg,
+      `rooms?id=eq.${encodeURIComponent(roomId)}&select=id,payment_instructions`,
+      { method: "PATCH", prefer: "return=representation", body: { payment_instructions: instructions, updated_at: new Date().toISOString() } }
+    );
+    if (!upd.ok || !upd.data?.[0]) return apiError(500, "INSTRUCTIONS_UPDATE_FAILED", "Could not save payment instructions.");
+    return json({ success: true, roomId, instructions: normalizePaymentInstructions(upd.data[0].payment_instructions) });
+  }
+
+  // Payments & PayMongo Gateway routes
+  const paymongoCfg = getPayMongoConfig({
+    PAYMONGO_SECRET_KEY: env.PAYMONGO_SECRET_KEY,
+    PAYMONGO_PUBLIC_KEY: env.PAYMONGO_PUBLIC_KEY,
+    PAYMONGO_WEBHOOK_SECRET: env.PAYMONGO_WEBHOOK_SECRET,
+    PAYMONGO_BASE_URL: env.PAYMONGO_BASE_URL,
+    PAYMONGO_ENABLED_METHODS: env.PAYMONGO_ENABLED_METHODS,
+  });
+
+  if (method === "POST" && path === "/api/payments/webhooks/paymongo") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const rawBody = await request.text();
+    let parsedJson: unknown;
+    try { parsedJson = JSON.parse(rawBody); } catch { return apiError(400, "INVALID_JSON", "Invalid JSON."); }
+    const event = parsePayMongoWebhookEvent(parsedJson);
+    if (!event) return apiError(400, "INVALID_WEBHOOK_PAYLOAD", "Malformed PayMongo webhook event.");
+    const sigCheck = verifyPayMongoWebhookSignature({
+      rawBody,
+      signatureHeader: request.headers.get("paymongo-signature") || request.headers.get("Paymongo-Signature"),
+      webhookSecret: paymongoCfg.webhookSecret,
+      livemode: event.livemode,
+    });
+    if (!sigCheck.valid) return apiError(400, "INVALID_WEBHOOK_SIGNATURE", `Webhook signature failed (${sigCheck.reason}).`);
+
+    const dup = await sbRest<Array<{ event_id: string }>>(cfg, `payment_webhook_events?select=event_id&event_id=eq.${encodeURIComponent(event.eventId)}&limit=1`);
+    if (dup.ok && dup.data?.length) return json({ received: true, duplicate: true, eventId: event.eventId });
+
+    let existing: Record<string, unknown> | null = null;
+    if (event.sessionId) {
+      const r = await sbRest<Array<Record<string, unknown>>>(cfg, `payments?select=id,room_id,user_id,amount,status,payment_method,payer_name&gateway_session_id=eq.${encodeURIComponent(event.sessionId)}&limit=1`);
+      if (r.ok && r.data?.[0]) existing = r.data[0];
+    }
+    if (!existing && event.paymentIdFromMetadata) {
+      const r = await sbRest<Array<Record<string, unknown>>>(cfg, `payments?select=id,room_id,user_id,amount,status,payment_method,payer_name&id=eq.${encodeURIComponent(event.paymentIdFromMetadata)}&limit=1`);
+      if (r.ok && r.data?.[0]) existing = r.data[0];
+    }
+    if (!existing) {
+      await sbRest(cfg, "payment_webhook_events", { method: "POST", body: { event_id: event.eventId, provider: "paymongo", event_type: event.eventType, payment_id: null, livemode: event.livemode, payload_summary: { ignored: true } } }).catch(() => {});
+      return json({ received: true, matched: false });
+    }
+
+    const payId = String(existing.id);
+    const amt = Number(existing.amount);
+    if (event.mappedStatus === "paid") {
+      const expectedCents = Math.round(amt * 100);
+      if (event.paidAmountCents === null || event.paidAmountCents !== expectedCents) {
+        return apiError(400, "AMOUNT_MISMATCH", "Webhook payment amount does not match recorded repayment amount.");
+      }
+    }
+
+    const rec = await sbRest(cfg, "payment_webhook_events", {
+      method: "POST",
+      body: { event_id: event.eventId, provider: "paymongo", event_type: event.eventType, payment_id: payId, livemode: event.livemode, payload_summary: { mappedStatus: event.mappedStatus, paidAmountCents: event.paidAmountCents } },
+    });
+    if (!rec.ok) return json({ received: true, duplicate: true, eventId: event.eventId });
+
+    const curStatus = String(existing.status || "pending");
+    const alreadySettled = curStatus === "paid" || curStatus === "verified";
+    if (event.mappedStatus && event.mappedStatus !== curStatus && (!alreadySettled || event.mappedStatus === "refunded")) {
+      const now = new Date().toISOString();
+      await sbRest(cfg, `payments?id=eq.${encodeURIComponent(payId)}`, {
+        method: "PATCH",
+        body: {
+          status: event.mappedStatus,
+          ...(event.gatewayPaymentId ? { gateway_payment_id: event.gatewayPaymentId } : {}),
+          ...(event.mappedStatus === "paid" ? { verified_at: now } : {}),
+          updated_at: now,
+        },
+      });
+      await sbRest(cfg, "payment_status_history", {
+        method: "POST",
+        body: { payment_id: payId, from_status: curStatus, to_status: event.mappedStatus, source: "paymongo_webhook", note: `PayMongo ${event.eventType}` },
+      }).catch(() => {});
+      if (event.mappedStatus === "paid" || event.mappedStatus === "failed" || event.mappedStatus === "expired") {
+        const who = String(existing.payer_name || "Member");
+        const modeTag = event.livemode ? "" : " [Sandbox]";
+        const verb = event.mappedStatus === "paid" ? "was confirmed" : event.mappedStatus === "failed" ? "failed" : "expired";
+        await sbRest(cfg, "messages", {
+          method: "POST",
+          body: { room_id: String(existing.room_id), sender_id: existing.user_id || null, sender_name: "AmbagUp Payments", text: `${who}'s ₱${amt.toFixed(2)} ${existing.payment_method || "PayMongo"} payment ${verb}${modeTag}.`, type: "payment", metadata: {} },
+        }).catch(() => {});
+      }
+    }
+    return json({ received: true, eventId: event.eventId, status: event.mappedStatus });
+  }
+
+  if (method === "GET" && path === "/api/payments/obligations") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const roomId = (url.searchParams.get("roomId") || "").trim();
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const [expRes, payRes] = await Promise.all([
+      sbRest<Array<{ id: string; room_id: string; title: string; paid_by: string | null; total_amount: number; splits: Record<string, number> | null; expense_date: string | null; created_at: string }>>(
+        cfg,
+        `expenses?select=id,room_id,title,paid_by,total_amount,splits,expense_date,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`
+      ),
+      sbRest<Array<{ id: string; expense_id: string | null; user_id: string | null; recipient_user_id: string | null; amount: number; status: string }>>(
+        cfg,
+        `payments?select=id,expense_id,user_id,recipient_user_id,amount,status&room_id=eq.${encodeURIComponent(roomId)}`
+      ),
+    ]);
+    const exps = expRes.ok && expRes.data ? expRes.data : [];
+    const pays = payRes.ok && payRes.data ? payRes.data : [];
+    const recIds = Array.from(new Set([user.id, ...exps.map((e) => e.paid_by).filter((v): v is string => Boolean(v))]));
+    const profMap = new Map<string, { name: string; qr: string | null; acc: string | null; num: string | null }>();
+    if (recIds.length > 0) {
+      const inF = `in.(${recIds.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
+      const uRes = await sbRest<Array<{ id: string; name: string; gcash_qr_url: string | null; gcash_account_name: string | null; gcash_number: string | null }>>(
+        cfg,
+        `users?select=id,name,gcash_qr_url,gcash_account_name,gcash_number&id=${encodeURIComponent(inF)}`
+      );
+      if (uRes.ok && uRes.data) {
+        for (const u of uRes.data) {
+          profMap.set(u.id, { name: u.name, qr: u.gcash_qr_url ?? null, acc: u.gcash_account_name ?? null, num: u.gcash_number ?? null });
+        }
+      }
+    }
+
+    const obligations = [];
+    for (const exp of exps) {
+      if (!exp.paid_by || exp.paid_by === user.id || !exp.splits || typeof exp.splits !== "object") continue;
+      const rawShare = exp.splits[user.id];
+      if (typeof rawShare !== "number" || !Number.isFinite(rawShare) || rawShare <= 0) continue;
+      const shareCents = Math.round((rawShare + Number.EPSILON) * 100);
+      let paidCents = 0;
+      let pendingCents = 0;
+      for (const p of pays) {
+        if (p.expense_id !== exp.id || p.user_id !== user.id) continue;
+        const c = Math.round((Number(p.amount) + Number.EPSILON) * 100);
+        if (p.status === "verified" || p.status === "paid") paidCents += c;
+        else if (p.status === "pending" || p.status === "pending_verification" || p.status === "processing") pendingCents += c;
+      }
+      const remCents = Math.max(0, shareCents - paidCents);
+      const availCents = Math.max(0, remCents - pendingCents);
+      const st = remCents === 0 ? "settled" : paidCents > 0 ? "partial" : pendingCents > 0 ? "pending" : "unpaid";
+      const rp = profMap.get(exp.paid_by);
+      obligations.push({
+        expenseId: exp.id,
+        expenseTitle: exp.title,
+        expenseDate: exp.expense_date || exp.created_at,
+        totalExpenseAmount: Number(exp.total_amount),
+        shareAmount: shareCents / 100,
+        paidAmount: paidCents / 100,
+        pendingAmount: pendingCents / 100,
+        remainingAmount: remCents / 100,
+        availableToSubmitAmount: availCents / 100,
+        status: st,
+        recipient: {
+          userId: exp.paid_by,
+          name: rp?.name || "Group Member",
+          gcashQrUrl: rp?.qr ?? null,
+          gcashAccountName: rp?.acc ?? null,
+          gcashNumber: rp?.num ?? null,
+          hasGcashQr: Boolean(rp?.qr),
+        },
+      });
+    }
+    const incomingPendingCount = pays.filter((p) => isPendingVerificationStatus(p.status) && p.recipient_user_id === user.id && p.user_id !== user.id).length;
+    return json({ success: true, obligations, incomingPendingCount, myGcashRegistered: Boolean(profMap.get(user.id)?.qr) });
+  }
+
+  if (method === "POST" && path === "/api/payments/p2p") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const ra = checkRate(`p2p:${user.id}`, 25);
+    if (ra !== null) return json({ success: false, error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many payment submissions." } }, 429, { "Retry-After": String(ra) });
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const expenseId = typeof body.expenseId === "string" ? body.expenseId.trim() : "";
+    const amt = typeof body.amount === "number" ? body.amount : Number(body.amount);
+    const ref = typeof body.referenceNumber === "string" ? body.referenceNumber.trim().slice(0, 120) : "";
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!expenseId) return apiError(400, "MISSING_EXPENSE_ID", "Please select the expense you are paying.");
+    if (!Number.isFinite(amt) || amt <= 0 || amt > 1_000_000) return apiError(400, "INVALID_AMOUNT", "Amount must be greater than ₱0.00.");
+    if (!ref || !/^[A-Za-z0-9\-_.\s/#]{3,120}$/.test(ref)) return apiError(400, "REFERENCE_REQUIRED", "A valid GCash transaction reference number (3–120 characters) is required.");
+    const proofCheck = validateProofAttachment(body.proofUrl);
+    if (!proofCheck.valid || !proofCheck.value) return apiError(400, "PROOF_REQUIRED", proofCheck.valid ? "Transaction proof screenshot is required." : proofCheck.error);
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    const expRes = await sbRest<Array<{ id: string; room_id: string; title: string; paid_by: string | null; total_amount: number; splits: Record<string, number> | null }>>(
+      cfg,
+      `expenses?select=id,room_id,title,paid_by,total_amount,splits&id=eq.${encodeURIComponent(expenseId)}&limit=1`
+    );
+    const exp = expRes.ok ? expRes.data?.[0] : null;
+    if (!exp || exp.room_id !== roomId) return apiError(404, "EXPENSE_NOT_FOUND", "Expense not found in this group.");
+    if (!exp.paid_by) return apiError(400, "MISSING_RECIPIENT", "Expense has no recorded recipient.");
+    if (exp.paid_by === user.id) return apiError(400, "CANNOT_PAY_OWN_EXPENSE", "You paid this expense yourself.");
+    const rawShare = exp.splits?.[user.id];
+    if (typeof rawShare !== "number" || rawShare <= 0) return apiError(400, "NO_SHARE_OWED", "You do not owe a share on this expense.");
+
+    const payRes = await sbRest<Array<{ id: string; expense_id: string | null; user_id: string | null; amount: number; status: string; reference_number: string | null }>>(
+      cfg,
+      `payments?select=id,expense_id,user_id,amount,status,reference_number&room_id=eq.${encodeURIComponent(roomId)}`
+    );
+    const roomPays = payRes.ok && payRes.data ? payRes.data : [];
+    const shareCents = Math.round((rawShare + Number.EPSILON) * 100);
+    let paidCents = 0;
+    let pendingCents = 0;
+    for (const p of roomPays) {
+      if (p.expense_id !== expenseId || p.user_id !== user.id) continue;
+      const c = Math.round((Number(p.amount) + Number.EPSILON) * 100);
+      if (p.status === "verified" || p.status === "paid") paidCents += c;
+      else if (p.status === "pending" || p.status === "pending_verification" || p.status === "processing") pendingCents += c;
+    }
+    const remCents = Math.max(0, shareCents - paidCents);
+    const availCents = Math.max(0, remCents - pendingCents);
+    const submitCents = Math.round((amt + Number.EPSILON) * 100);
+    if (remCents === 0) return apiError(409, "ALREADY_SETTLED", "Your share for this expense is already settled.");
+    if (submitCents > availCents) return apiError(400, "AMOUNT_EXCEEDS_REMAINING_BALANCE", `Amount exceeds available remaining balance (₱${(availCents / 100).toFixed(2)}).`);
+
+    const dupRef = roomPays.some((p) => p.reference_number?.toLowerCase() === ref.toLowerCase() && ["pending", "pending_verification", "processing", "verified", "paid"].includes(p.status));
+    if (dupRef) return apiError(409, "DUPLICATE_REFERENCE_NUMBER", "This transaction reference number has already been submitted in this group.");
+
+    const recUser = await findUserById(cfg, exp.paid_by);
+    const recipientName = recUser?.name || "Recipient";
+    const now = new Date().toISOString();
+    const ins = await sbRest<Array<Record<string, unknown>>>(
+      cfg,
+      "payments?select=id,room_id,expense_id,user_id,recipient_user_id,amount,proof_url,reference_number,payment_method,status,created_at",
+      {
+        method: "POST",
+        prefer: "return=representation",
+        body: {
+          room_id: roomId,
+          expense_id: expenseId,
+          user_id: user.id,
+          recipient_user_id: exp.paid_by,
+          amount: submitCents / 100,
+          proof_url: proofCheck.value,
+          reference_number: ref,
+          payment_method: "p2p_gcash_qr",
+          payment_channel: "manual",
+          payer_name: user.name,
+          recipient_name: recipientName,
+          transaction_date: typeof body.transactionDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.transactionDate.trim()) ? body.transactionDate.trim() : now.slice(0, 10),
+          proof_hash: sha256Hex(proofCheck.value),
+          extracted_metadata: { p2p: true, isPartial: submitCents < remCents, expenseTitle: exp.title },
+          status: "pending_verification",
+          updated_at: now,
+        },
+      }
+    );
+    const created = ins.ok ? ins.data?.[0] : null;
+    if (!created) return apiError(500, "PAYMENT_CREATE_FAILED", "Could not submit P2P payment.");
+    await sbRest(cfg, "payment_status_history", {
+      method: "POST",
+      body: { payment_id: String(created.id), from_status: null, to_status: "pending_verification", actor_id: user.id, source: "member", note: `P2P GCash QR payment sent to ${recipientName} (Ref: ${ref}).` },
+    }).catch(() => {});
+    await sbRest(cfg, "messages", {
+      method: "POST",
+      body: { room_id: roomId, sender_id: user.id, sender_name: user.name, text: `${user.name} sent a ₱${(submitCents / 100).toFixed(2)} ${submitCents < remCents ? "partial " : ""}GCash QR payment to ${recipientName} for "${exp.title}" (Ref: ${ref}). Awaiting ${recipientName}'s verification.`, type: "payment", metadata: {} },
+    }).catch(() => {});
+    return json({ success: true, payment: { id: created.id, roomId, expenseId, userId: user.id, recipientUserId: exp.paid_by, recipientName, amount: submitCents / 100, referenceNumber: ref, proofUrl: created.proof_url, paymentMethod: "p2p_gcash_qr", status: "pending_verification", statusLabel: toStatusLabel("pending_verification") } }, 201);
+  }
+
+  if (method === "GET" && path === "/api/payments/methods") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const roomId = (url.searchParams.get("roomId") || "").trim();
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    const access = await getRoomAccess(cfg, user.id, roomId);
+    if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    const rRes = await sbRest<Array<{ id: string; name: string; payment_instructions?: unknown }>>(
+      cfg,
+      `rooms?select=id,name,payment_instructions&id=eq.${encodeURIComponent(roomId)}&limit=1`
+    );
+    const room = rRes.ok ? rRes.data?.[0] : null;
+    return json({
+      success: true,
+      ...getAvailablePaymentMethods(paymongoCfg),
+      roomName: room?.name ?? null,
+      instructions: normalizePaymentInstructions(room?.payment_instructions),
+      canEditInstructions: access.role === "owner" || access.role === "treasurer",
+    });
+  }
+
+  if (method === "POST" && path === "/api/payments/checkout") {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const ra = checkRate(`pay:${user.id}`, 25);
+    if (ra !== null) return json({ success: false, error: { code: "RATE_LIMIT_EXCEEDED", message: "Too many payment attempts." } }, 429, { "Retry-After": String(ra) });
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    const methodRaw = typeof body.paymentMethod === "string" ? body.paymentMethod.trim().toLowerCase() : "";
+    const amt = typeof body.amount === "number" ? body.amount : Number(body.amount);
+    const expenseId = typeof body.expenseId === "string" && body.expenseId.trim() ? body.expenseId.trim() : null;
+    const idempotencyKey = typeof body.idempotencyKey === "string" && body.idempotencyKey.trim() ? body.idempotencyKey.trim().slice(0, 120) : null;
+    if (!roomId) return apiError(400, "MISSING_ROOM_ID", "roomId is required.");
+    if (!isDigitalMethod(methodRaw)) return apiError(400, "INVALID_PAYMENT_METHOD", "Unsupported digital payment method.");
+    if (!Number.isFinite(amt) || amt < 1 || amt > 500_000) return apiError(400, "INVALID_AMOUNT", "Amount must be between ₱1.00 and ₱500,000.00.");
+    if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+    if (!paymongoCfg.configured || !paymongoCfg.mode) return apiError(503, "PAYMONGO_NOT_CONFIGURED", "PayMongo digital checkout is not configured yet.");
+
+    const rounded = Math.round((amt + Number.EPSILON) * 100) / 100;
+    if (idempotencyKey) {
+      const existingRes = await sbRest<Array<Record<string, unknown>>>(
+        cfg,
+        `payments?select=id,room_id,expense_id,user_id,amount,reference_number,payment_method,payment_channel,gateway_provider,gateway_session_id,gateway_checkout_url,gateway_mode,status,expires_at,created_at&room_id=eq.${encodeURIComponent(roomId)}&user_id=eq.${encodeURIComponent(user.id)}&idempotency_key=eq.${encodeURIComponent(idempotencyKey)}&limit=1`
+      );
+      if (existingRes.ok && existingRes.data?.[0]) {
+        const ex = existingRes.data[0];
+        return json({ success: true, duplicate: true, checkoutUrl: ex.gateway_checkout_url ?? null, gatewayMode: ex.gateway_mode ?? paymongoCfg.mode, payment: { id: ex.id, roomId, amount: Number(ex.amount), status: ex.status, statusLabel: toStatusLabel(String(ex.status)), referenceNumber: ex.reference_number, paymentMethod: ex.payment_method, paymentChannel: "paymongo", gatewayMode: ex.gateway_mode, gatewayCheckoutUrl: ex.gateway_checkout_url } });
+      }
+    }
+
+    let expenseTitle: string | null = null;
+    if (expenseId) {
+      const expRes = await sbRest<Array<{ id: string; room_id: string; title: string; paid_by: string | null; total_amount: number; splits: Record<string, number> | null }>>(
+        cfg,
+        `expenses?select=id,room_id,title,paid_by,total_amount,splits&id=eq.${encodeURIComponent(expenseId)}&limit=1`
+      );
+      const exp = expRes.ok ? expRes.data?.[0] : null;
+      if (!exp || exp.room_id !== roomId) return apiError(404, "EXPENSE_NOT_FOUND", "Expense not found in this group.");
+      if (exp.paid_by === user.id) return apiError(400, "CANNOT_PAY_OWN_EXPENSE", "You already paid this expense.");
+      const share = exp.splits?.[user.id];
+      const maxAllowed = typeof share === "number" && share > 0 ? share : Number(exp.total_amount);
+      if (rounded > Math.round((maxAllowed + Number.EPSILON) * 100) / 100) {
+        return apiError(400, "AMOUNT_EXCEEDS_DUE", `Amount exceeds your share (₱${maxAllowed.toFixed(2)}).`);
+      }
+      expenseTitle = exp.title;
+    }
+
+    const allowedOrigins = [frontendOrigin, ...(env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean)];
+    let targetOrigin = frontendOrigin;
+    if (typeof body.returnOrigin === "string" && body.returnOrigin.trim()) {
+      try {
+        const parsedOrigin = new URL(body.returnOrigin.trim()).origin;
+        if (!allowedOrigins.includes(parsedOrigin)) return apiError(400, "INVALID_REDIRECT_ORIGIN", "Return origin not allowed.");
+        targetOrigin = parsedOrigin;
+      } catch {
+        return apiError(400, "INVALID_REDIRECT_ORIGIN", "Return origin not allowed.");
+      }
+    }
+
+    const roomRes = await sbRest<Array<{ name: string }>>(cfg, `rooms?select=name&id=eq.${encodeURIComponent(roomId)}&limit=1`);
+    const roomName = roomRes.ok && roomRes.data?.[0]?.name ? roomRes.data[0].name : "AmbagUp Group";
+    const paymentId = crypto.randomUUID();
+    const referenceNumber = `AMB-${Date.now().toString(36).toUpperCase()}-${paymentId.slice(0, 6).toUpperCase()}`;
+
+    try {
+      const session = await createPayMongoCheckoutSession(
+        {
+          paymentId,
+          roomId,
+          roomName,
+          userId: user.id,
+          userName: user.name,
+          userEmail: user.email,
+          expenseId,
+          expenseTitle,
+          amountCents: Math.round(rounded * 100),
+          method: methodRaw,
+          referenceNumber,
+          successUrl: `${targetOrigin}/dashboard?payment_id=${encodeURIComponent(paymentId)}&room_id=${encodeURIComponent(roomId)}&gateway_return=success`,
+          cancelUrl: `${targetOrigin}/dashboard?payment_id=${encodeURIComponent(paymentId)}&room_id=${encodeURIComponent(roomId)}&gateway_return=cancelled`,
+          idempotencyKey: idempotencyKey ?? undefined,
+        },
+        paymongoCfg
+      );
+      const now = new Date().toISOString();
+      const ins = await sbRest<Array<Record<string, unknown>>>(cfg, "payments?select=id,room_id,amount,reference_number,payment_method,status,gateway_mode,gateway_checkout_url,expires_at,created_at", {
+        method: "POST",
+        prefer: "return=representation",
+        body: {
+          id: paymentId,
+          room_id: roomId,
+          expense_id: expenseId,
+          user_id: user.id,
+          amount: rounded,
+          reference_number: referenceNumber,
+          payment_method: methodRaw,
+          payment_channel: "paymongo",
+          gateway_provider: "paymongo",
+          gateway_session_id: session.sessionId,
+          gateway_checkout_url: session.checkoutUrl,
+          gateway_mode: session.mode,
+          idempotency_key: idempotencyKey,
+          expires_at: session.expiresAt,
+          payer_name: user.name,
+          status: "pending",
+          extracted_metadata: {},
+          updated_at: now,
+        },
+      });
+      if (!ins.ok || !ins.data?.[0]) return apiError(500, "PAYMENT_CREATE_FAILED", "Could not save payment session.");
+      await sbRest(cfg, "payment_status_history", {
+        method: "POST",
+        body: { payment_id: paymentId, from_status: null, to_status: "pending", actor_id: user.id, source: "member", note: `Created PayMongo (${session.mode}) ${methodRaw} checkout.` },
+      }).catch(() => {});
+      return json({ success: true, checkoutUrl: session.checkoutUrl, gatewayMode: session.mode, payment: { id: paymentId, roomId, expenseId, amount: rounded, referenceNumber, paymentMethod: methodRaw, paymentChannel: "paymongo", gatewayMode: session.mode, gatewayCheckoutUrl: session.checkoutUrl, status: "pending", statusLabel: "Pending", expiresAt: session.expiresAt } }, 201);
+    } catch (e: unknown) {
+      if (e instanceof PayMongoError) return apiError(e.status, e.code, e.message);
+      return apiError(500, "CHECKOUT_CREATE_FAILED", "Could not start digital checkout.");
+    }
+  }
+
+  const payStatusMatch = path.match(/^\/api\/payments\/([^/]+)\/status$/);
+  if (method === "GET" && payStatusMatch) {
+    if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
+    const user = await authenticate(request, env, cfg);
+    if (!user) return apiError(401, "UNAUTHORIZED", "Authentication required.");
+    const paymentId = decodeURIComponent(payStatusMatch[1]);
+    const pRes = await sbRest<Array<Record<string, unknown>>>(cfg, `payments?select=id,room_id,expense_id,user_id,amount,reference_number,payment_method,payment_channel,gateway_session_id,gateway_payment_id,gateway_checkout_url,gateway_mode,status,expires_at,created_at&id=eq.${encodeURIComponent(paymentId)}&limit=1`);
+    let row = pRes.ok ? pRes.data?.[0] : null;
+    if (!row) return apiError(404, "PAYMENT_NOT_FOUND", "Payment not found.");
+    if (!(await getRoomAccess(cfg, user.id, String(row.room_id))).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
+
+    let status = String(row.status || "pending");
+    if (row.payment_channel === "paymongo" && (status === "pending" || status === "processing") && row.gateway_session_id && paymongoCfg.configured) {
+      const snap = await fetchPayMongoCheckoutSession(String(row.gateway_session_id), paymongoCfg);
+      if (snap && snap.status !== status) {
+        const expectedCents = Math.round(Number(row.amount) * 100);
+        if (snap.status !== "paid" || snap.paidAmountCents === expectedCents) {
+          const now = new Date().toISOString();
+          await sbRest(cfg, `payments?id=eq.${encodeURIComponent(paymentId)}`, {
+            method: "PATCH",
+            body: { status: snap.status, ...(snap.gatewayPaymentId ? { gateway_payment_id: snap.gatewayPaymentId } : {}), ...(snap.status === "paid" ? { verified_at: now } : {}), updated_at: now },
+          });
+          status = snap.status;
+        }
+      }
+    }
+    return json({ success: true, payment: { id: row.id, roomId: row.room_id, expenseId: row.expense_id ?? null, amount: Number(row.amount), referenceNumber: row.reference_number ?? null, paymentMethod: row.payment_method ?? null, paymentChannel: row.payment_channel ?? "manual", gatewayMode: row.gateway_mode ?? null, gatewayCheckoutUrl: row.gateway_checkout_url ?? null, status, statusLabel: toStatusLabel(status), expiresAt: row.expires_at ?? null, createdAt: row.created_at } });
+  }
+
   if (method === "GET" && path === "/api/payments") {
     if (!cfg) return apiError(503, "DB_UNAVAILABLE", "Database unavailable.");
     const user = await authenticate(request, env, cfg);
@@ -1468,44 +1993,65 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
 
     const pRes = await sbRest<Array<Record<string, unknown>>>(
       cfg,
-      `payments?select=id,room_id,expense_id,user_id,amount,reference_number,payment_method,payer_name,recipient_name,transaction_date,transaction_time,status,verified_by,verified_at,rejection_reason,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`
+      `payments?select=id,room_id,expense_id,user_id,recipient_user_id,amount,proof_url,reference_number,payment_method,payment_channel,gateway_provider,gateway_session_id,gateway_payment_id,gateway_checkout_url,gateway_mode,payer_name,recipient_name,transaction_date,transaction_time,status,verified_by,verified_at,rejection_reason,expires_at,created_at&room_id=eq.${encodeURIComponent(roomId)}&order=created_at.desc`
     );
     const rows = pRes.ok && pRes.data ? pRes.data : [];
-    const uids = Array.from(new Set(rows.flatMap((r) => [r.user_id, r.verified_by]).filter((v): v is string => typeof v === "string")));
+    const uids = Array.from(new Set(rows.flatMap((r) => [r.user_id, r.recipient_user_id, r.verified_by]).filter((v): v is string => typeof v === "string")));
     let names = new Map<string, string>();
     if (uids.length > 0) {
       const inF = `in.(${uids.map((id) => `"${id.replace(/"/g, "")}"`).join(",")})`;
       const uRes = await sbRest<Array<{ id: string; name: string }>>(cfg, `users?select=id,name&id=${encodeURIComponent(inF)}`);
       if (uRes.ok && uRes.data) names = new Map(uRes.data.map((u) => [u.id, u.name]));
     }
-    const label = (s: string) => (s === "verified" ? "Approved" : s === "rejected" ? "Rejected" : "Pending Review");
-    return json({
-      success: true,
-      payments: rows.map((r) => ({
+    const isTreas = access.role === "treasurer" || access.role === "owner";
+    const mappedPayments = rows.map((r) => {
+      const recipientUserId = r.recipient_user_id ? String(r.recipient_user_id) : null;
+      const st = String(r.status);
+      const canVerify =
+        isPendingVerificationStatus(st) &&
+        r.payment_channel !== "paymongo" &&
+        String(r.user_id || "") !== user.id &&
+        (recipientUserId ? recipientUserId === user.id : isTreas);
+      return {
         id: String(r.id),
         roomId: String(r.room_id),
         expenseId: r.expense_id ? String(r.expense_id) : null,
         userId: r.user_id ? String(r.user_id) : null,
+        recipientUserId,
         submittedByName: (typeof r.user_id === "string" && names.get(r.user_id)) || String(r.payer_name || "Member"),
         amount: Number(r.amount),
+        proofUrl: (r.proof_url as string) ?? null,
         referenceNumber: (r.reference_number as string) ?? null,
         paymentMethod: (r.payment_method as string) ?? null,
+        paymentChannel: r.payment_channel === "paymongo" ? "paymongo" : "manual",
+        gatewayProvider: (r.gateway_provider as string) ?? null,
+        gatewaySessionId: (r.gateway_session_id as string) ?? null,
+        gatewayPaymentId: (r.gateway_payment_id as string) ?? null,
+        gatewayCheckoutUrl: (r.gateway_checkout_url as string) ?? null,
+        gatewayMode: (r.gateway_mode as string) ?? null,
         payerName: (r.payer_name as string) ?? null,
-        recipientName: (r.recipient_name as string) ?? null,
+        recipientName: (recipientUserId && names.get(recipientUserId)) || ((r.recipient_name as string) ?? null),
         transactionDate: (r.transaction_date as string) ?? null,
         transactionTime: (r.transaction_time as string) ?? null,
-        status: String(r.status),
-        statusLabel: label(String(r.status)),
+        status: st,
+        statusLabel: toStatusLabel(st),
         verifiedBy: (r.verified_by as string) ?? null,
-        verifiedByName: typeof r.verified_by === "string" ? names.get(r.verified_by) || "Treasurer" : null,
+        verifiedByName: typeof r.verified_by === "string" ? names.get(r.verified_by) || "Recipient" : null,
         verifiedAt: (r.verified_at as string) ?? null,
         rejectionReason: (r.rejection_reason as string) ?? null,
+        expiresAt: (r.expires_at as string) ?? null,
         createdAt: String(r.created_at),
-      })),
+        canVerify,
+      };
+    });
+    return json({
+      success: true,
+      payments: mappedPayments,
       permissions: {
         currentUserId: user.id,
         role: access.role ?? "member",
-        canReviewRepayments: access.role === "treasurer" || access.role === "owner",
+        canReviewRepayments: isTreas,
+        incomingPendingCount: mappedPayments.filter((p) => p.canVerify).length,
       },
     });
   }
@@ -1521,36 +2067,51 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     if (!Number.isFinite(amt) || amt <= 0) return apiError(400, "INVALID_AMOUNT", "Amount must be > 0.");
     if (!(await getRoomAccess(cfg, user.id, roomId)).allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
 
+    const proofCheck = validateProofAttachment(body.proofUrl);
+    if (!proofCheck.valid) return apiError(400, "INVALID_PROOF_ATTACHMENT", proofCheck.error);
+
     const rounded = Math.round((amt + Number.EPSILON) * 100) / 100;
     const ref = typeof body.referenceNumber === "string" && body.referenceNumber.trim() ? body.referenceNumber.trim().slice(0, 120) : null;
-    const proofHash = typeof body.proofHash === "string" && body.proofHash.trim() ? body.proofHash.trim().slice(0, 64) : null;
+    if (ref && !/^[A-Za-z0-9\-_.\s/#]{3,120}$/.test(ref)) {
+      return apiError(400, "INVALID_REFERENCE_NUMBER", "Transaction reference number must be 3–120 valid characters.");
+    }
+    const proofHash = typeof body.proofHash === "string" && body.proofHash.trim() ? body.proofHash.trim().slice(0, 64) : (proofCheck.value ? sha256Hex(proofCheck.value) : null);
+    const expenseId = typeof body.expenseId === "string" && body.expenseId.trim() ? body.expenseId.trim() : null;
     let possibleDuplicate = false;
     if (ref) {
       const d = await sbRest<Array<{ id: string }>>(cfg, `payments?select=id&room_id=eq.${encodeURIComponent(roomId)}&reference_number=ilike.${encodeURIComponent(ref)}&limit=1`);
       if (d.ok && d.data?.length) possibleDuplicate = true;
     }
 
-    const ins = await sbRest<Array<Record<string, unknown>>>(cfg, "payments?select=id,room_id,amount,status,created_at", {
+    const ins = await sbRest<Array<Record<string, unknown>>>(cfg, "payments?select=id,room_id,expense_id,amount,proof_url,reference_number,payment_method,payment_channel,status,created_at", {
       method: "POST",
       prefer: "return=representation",
       body: {
         room_id: roomId,
+        expense_id: expenseId,
         user_id: user.id,
         amount: rounded,
+        proof_url: proofCheck.value,
         reference_number: ref,
         payment_method: typeof body.paymentMethod === "string" ? body.paymentMethod.trim().slice(0, 60) : null,
+        payment_channel: "manual",
         payer_name: typeof body.payerName === "string" && body.payerName.trim() ? body.payerName.trim().slice(0, 120) : user.name,
         recipient_name: typeof body.recipientName === "string" ? body.recipientName.trim().slice(0, 120) : null,
         transaction_date: typeof body.transactionDate === "string" ? body.transactionDate.trim() : null,
         transaction_time: typeof body.transactionTime === "string" ? body.transactionTime.trim() : null,
         proof_hash: proofHash,
         extracted_metadata: body.extractedMetadata && typeof body.extractedMetadata === "object" ? body.extractedMetadata : {},
-        status: "pending",
+        status: "pending_verification",
+        updated_at: new Date().toISOString(),
       },
     });
     const created = ins.ok ? ins.data?.[0] : null;
     if (!created) return apiError(500, "PAYMENT_CREATE_FAILED", "Could not submit repayment.");
-    return json({ success: true, possibleDuplicate, payment: { id: created.id, roomId, amount: rounded, status: "pending", statusLabel: "Pending Review" } }, 201);
+    await sbRest(cfg, "payment_status_history", {
+      method: "POST",
+      body: { payment_id: String(created.id), from_status: null, to_status: "pending_verification", actor_id: user.id, source: "member", note: "Manual repayment submitted for Treasurer verification." },
+    }).catch(() => {});
+    return json({ success: true, possibleDuplicate, payment: { id: created.id, roomId, expenseId, amount: rounded, proofUrl: created.proof_url ?? null, referenceNumber: ref, paymentChannel: "manual", status: "pending_verification", statusLabel: toStatusLabel("pending_verification") } }, 201);
   }
 
   const reviewMatch = path.match(/^\/api\/payments\/([^/]+)\/review$/);
@@ -1564,25 +2125,50 @@ async function handleApi(request: Request, env: WorkerEnv, url: URL): Promise<Re
     const reason = typeof body.rejectionReason === "string" ? body.rejectionReason.trim().slice(0, 300) : "";
     if (body.decision === "reject" && !reason) return apiError(400, "REJECTION_REASON_REQUIRED", "Rejection reason is required.");
 
-    const existingRes = await sbRest<Array<{ id: string; room_id: string; user_id: string | null; status: string; amount: number }>>(
+    const existingRes = await sbRest<Array<{ id: string; room_id: string; expense_id: string | null; user_id: string | null; recipient_user_id: string | null; status: string; amount: number }>>(
       cfg,
-      `payments?select=id,room_id,user_id,status,amount&id=eq.${encodeURIComponent(paymentId)}&limit=1`
+      `payments?select=id,room_id,expense_id,user_id,recipient_user_id,status,amount&id=eq.${encodeURIComponent(paymentId)}&limit=1`
     );
     const existing = existingRes.ok ? existingRes.data?.[0] : null;
     if (!existing) return apiError(404, "PAYMENT_NOT_FOUND", "Repayment not found.");
 
     const access = await getRoomAccess(cfg, user.id, existing.room_id);
     if (!access.allowed) return apiError(403, "FORBIDDEN_ROOM_ACCESS", "Access denied.");
-    if (access.role !== "treasurer" && access.role !== "owner") return apiError(403, "FORBIDDEN_TREASURER_ONLY", "Only a group Treasurer or Owner can review repayments.");
     if (existing.user_id === user.id) return apiError(403, "FORBIDDEN_SELF_APPROVAL", "You cannot approve or reject your own repayment.");
-    if (existing.status !== "pending") return apiError(409, "ALREADY_REVIEWED", "This repayment has already been reviewed.");
+    if (existing.recipient_user_id) {
+      if (existing.recipient_user_id !== user.id) {
+        return apiError(403, "FORBIDDEN_RECIPIENT_ONLY", "Only the actual payment recipient who paid the expense can verify this incoming payment.");
+      }
+    } else if (access.role !== "treasurer" && access.role !== "owner") {
+      return apiError(403, "FORBIDDEN_TREASURER_ONLY", "Only a group Treasurer or Owner can review repayments.");
+    }
+    if (!isPendingVerificationStatus(existing.status)) return apiError(409, "ALREADY_REVIEWED", "This repayment has already been reviewed.");
+
+    if (body.decision === "approve" && existing.expense_id && existing.user_id) {
+      const expRes = await sbRest<Array<{ splits: Record<string, number> | null }>>(cfg, `expenses?select=splits&id=eq.${encodeURIComponent(existing.expense_id)}&limit=1`);
+      const share = expRes.ok ? expRes.data?.[0]?.splits?.[existing.user_id] : undefined;
+      if (typeof share === "number" && share > 0) {
+        const verifiedRes = await sbRest<Array<{ id: string; amount: number }>>(cfg, `payments?select=id,amount&expense_id=eq.${encodeURIComponent(existing.expense_id)}&user_id=eq.${encodeURIComponent(existing.user_id)}&status=in.(verified,paid)`);
+        const alreadyCents = (verifiedRes.ok && verifiedRes.data ? verifiedRes.data : []).filter((p) => p.id !== existing.id).reduce((s, p) => s + Math.round((Number(p.amount) + Number.EPSILON) * 100), 0);
+        const shareCents = Math.round((share + Number.EPSILON) * 100);
+        const appCents = Math.round((Number(existing.amount) + Number.EPSILON) * 100);
+        if (alreadyCents + appCents > shareCents) {
+          return apiError(409, "AMOUNT_EXCEEDS_REMAINING_BALANCE", "Approving this payment would exceed the member's remaining share.");
+        }
+      }
+    }
 
     const nextStatus = body.decision === "approve" ? "verified" : "rejected";
-    await sbRest(cfg, `payments?id=eq.${encodeURIComponent(paymentId)}&status=eq.pending`, {
+    const now = new Date().toISOString();
+    await sbRest(cfg, `payments?id=eq.${encodeURIComponent(paymentId)}&status=in.(pending,pending_verification)`, {
       method: "PATCH",
-      body: { status: nextStatus, verified_by: user.id, verified_at: new Date().toISOString(), rejection_reason: body.decision === "reject" ? reason : null },
+      body: { status: nextStatus, verified_by: user.id, verified_at: now, rejection_reason: body.decision === "reject" ? reason : null, updated_at: now },
     });
-    return json({ success: true, payment: { id: paymentId, status: nextStatus, statusLabel: nextStatus === "verified" ? "Approved" : "Rejected" } });
+    await sbRest(cfg, "payment_status_history", {
+      method: "POST",
+      body: { payment_id: paymentId, from_status: existing.status, to_status: nextStatus, actor_id: user.id, source: "treasurer", note: body.decision === "approve" ? `Approved by Treasurer ${user.name}.` : `Rejected: ${reason}` },
+    }).catch(() => {});
+    return json({ success: true, payment: { id: paymentId, status: nextStatus, statusLabel: toStatusLabel(nextStatus) } });
   }
 
   // AI endpoints
